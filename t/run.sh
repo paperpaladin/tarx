@@ -35,7 +35,7 @@ mkdir -p "$TMP"
 
 pass=0
 fail=0
-ok()   { pass=$((pass+1)); printf 'ok   %s\n' "$1"; }
+ok()   { pass=$((pass+1)); printf 'ok   %s\n' "$1"; printf '%s\n' "$1" >>"$TMP/passed.list"; }
 no()   { fail=$((fail+1)); printf 'FAIL %s\n' "$1"; }
 # assert <name> <cmd...>  -- passes if the command succeeds
 assert() { local n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else no "$n"; fi; }
@@ -563,6 +563,10 @@ for ev in $EVILS; do
 	jail=$TMP/jail/$ev
 	rm -rf "$jail"
 	mkdir -p "$jail/dest"
+	if [ ! -s "$TMP/evil/$ev.tar" ]; then
+		no "refuse[$ev]: the hostile archive was never built"
+		continue
+	fi
 	out=$("$TARX" -xvf "$TMP/evil/$ev.tar" -C "$jail/dest" 2>&1)
 	rc=$?
 
@@ -702,6 +706,38 @@ assert not bad, bad[:5]
 PY
 
 # ===================================================================== #
+# 9. the harness tested the way the code is                              #
+# ===================================================================== #
+# Can this suite tell "GNU tar agreed" from "GNU tar said nothing"?  It could
+# not.  Against a tar that printed nothing and exited 0 it reported 98
+# passed, 36 of them claims about what GNU tar had done.  So the stub is a
+# case now: every check whose name claims something about the oracle must go
+# red when the oracle says nothing, and the list of such checks comes from
+# this run rather than from a literal nobody will maintain.
+#
+# Runs in a child with TARX_SELFTEST=1 set, which is what stops the recursion.
+if [ "${TARX_SELFTEST:-0}" != 1 ]; then
+	mkdir -p "$TMP/stub"
+	printf '#!/bin/sh\nexit 0\n' >"$TMP/stub/tar"
+	chmod +x "$TMP/stub/tar"
+	TARX_SELFTEST=1 TARX_SKIP_BIG=1 GNUTAR="$TMP/stub/tar" \
+		"$HERE/run.sh" >"$TMP/stub.out" 2>&1
+	sed -n 's/^ok   //p' "$TMP/stub.out" | sort >"$TMP/stub.passed"
+	sort -u "$TMP/passed.list" | grep -E 'GNU|oracle sanity|sparse\[' \
+		>"$TMP/oracle.claims"
+	vacuous=$(comm -12 "$TMP/oracle.claims" "$TMP/stub.passed" | tr '\n' ';')
+	eq "no claim about GNU tar passes against a tar that says nothing" \
+		"$vacuous" ""
+	# and the stub run has to have been a real run, not a crash: it must
+	# still pass the checks that do not involve the oracle at all.
+	if [ "$(wc -l <"$TMP/oracle.claims")" -gt 40 ] &&
+	   [ "$(wc -l <"$TMP/stub.passed")" -gt 40 ]; then
+		ok "the silent-oracle run ran: $(wc -l <"$TMP/stub.passed") non-oracle checks still passed"
+	else
+		no "the silent-oracle run did not run properly ($(wc -l <"$TMP/stub.passed") passed, $(wc -l <"$TMP/oracle.claims") oracle claims)"
+	fi
+fi
+
 echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

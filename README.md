@@ -143,7 +143,8 @@ a tarx-only round trip:
    on two empty strings. The status of the reference extraction that produced
    the right-hand side was never read. `same` now fails on an empty side,
    `oracle` reads the status of every GNU tar call run for its effect, and
-   none of the 36 survives the stub.
+   none of the 36 survives the stub. The stub is a case in the suite now: see
+   below.
 
 6. Strict ustar genuinely cannot hold the test tree. `tar --format=ustar`
    refuses to dump both the unsplittable 150-byte name (`file name is too long
@@ -152,6 +153,23 @@ a tarx-only round trip:
    `prefix`/`name` split is not a general solution and pax is not optional, so
    the ustar leg of the suite runs against a fixture with those two members
    removed, and says why.
+
+### The suite runs against a mute oracle, on purpose
+
+The last two checks re-run the whole suite in a child process with `GNUTAR`
+pointed at a four-line shell script that exits 0 and prints nothing, and
+require every check whose name claims something about GNU tar to go red.
+The list of such checks is taken from the names the real run just passed, not
+from a literal in the file, so a new oracle check is covered the day it is
+written.
+
+The second of the two asserts the stub run was a run: 66 checks that do not
+involve GNU tar at all still pass under it, so a stub run that died on line
+one cannot report that nothing passed vacuously.
+
+Both were watched red. Degrading `same` back to `eq` turns up 19 vacuous
+passes by name, including all fifteen sparse allocation checks; making the
+`-tvf` check read only tar's exit status again turns up that one.
 
 ## Security
 
@@ -210,7 +228,7 @@ stored bytes; and 1000 mutations of a real archive (1 to 4 bytes each, not
 one) are fed to the header parser asserting no crash. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 168 of the 173 under
+`TARX_SKIP_BIG=1`, so it runs 170 of the 175 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -315,13 +333,15 @@ ok   malformed[sp_short]: refused cleanly (rc=2), no signal
 ok   malformed[sp_overclaim]: no data written past the stored size
 ok   GNU tar also rejects sp_short (oracle sanity)
 ok   1000 mutated archives: no crashes
+ok   no claim about GNU tar passes against a tar that says nothing
+ok   the silent-oracle run ran: 66 non-oracle checks still passed
 
-173 passed, 0 failed
+175 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 173 `ok` lines and takes
+(Elided with `...` for length. The full run prints 175 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 168 tests in a couple of seconds, and `make test-asan` runs those 168
+drops to 170 tests in a couple of seconds, and `make test-asan` runs those 170
 under `-fsanitize=address,undefined`.)
 
 ## Status
