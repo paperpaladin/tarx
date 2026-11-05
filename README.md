@@ -130,7 +130,22 @@ a tarx-only round trip:
    The bug was found by mutation testing: deleting the widening changed
    nothing in the suite, which is what sent me to ask the oracle what the
    widening was for.
-4. Strict ustar genuinely cannot hold the test tree. `tar --format=ustar`
+5. The suite could not tell an agreeing oracle from a silent one.
+   Pointed at a `tar` stub that printed nothing and exited 0, it reported 98
+   passed, and 36 of those passes were claims about what GNU tar had done.
+   Three read only tar's exit status, so "GNU tar -tvf accepts a tarx
+   archive" was satisfied by a tar that listed nothing. The other 33 compared
+   two `stat`, `readlink` or `-tv` outputs with `eq`, and a `stat` on a file
+   that is not there prints nothing, so both sides were `""` and `eq` called
+   that agreement. The worst of them was the sparse allocation check, the one
+   thing in the suite deliberately compared against the oracle rather than
+   against a constant: five formats times three fixtures, all fifteen passing
+   on two empty strings. The status of the reference extraction that produced
+   the right-hand side was never read. `same` now fails on an empty side,
+   `oracle` reads the status of every GNU tar call run for its effect, and
+   none of the 36 survives the stub.
+
+6. Strict ustar genuinely cannot hold the test tree. `tar --format=ustar`
    refuses to dump both the unsplittable 150-byte name (`file name is too long
    (cannot be split); not dumped`) and the 121-byte symlink target (`link name
    is too long`). That is the oracle stating, in its own words, that the
@@ -195,7 +210,7 @@ stored bytes; and 1000 mutations of a real archive (1 to 4 bytes each, not
 one) are fed to the header parser asserting no crash. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 167 of the 172 under
+`TARX_SKIP_BIG=1`, so it runs 168 of the 173 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -209,9 +224,9 @@ $ make test
 cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -D_FILE_OFFSET_BITS=64 -o tarx tarx.c
 ok   tarx -c exits 0
 ok   tarx -c is silent on stderr
-ok   GNU tar -tvf accepts a tarx archive
+ok   GNU tar -tvf accepts a tarx archive and names its members
 ok   GNU tar sees every member tarx wrote
-ok   GNU tar -xf extracts a tarx archive
+ok   GNU tar -xf extracts a tarx archive and the files are there
 ok   tarx->GNU: diff -r byte-identical
 ok   tarx->GNU: mode 0700 preserved
 ok   tarx->GNU: mode 0400 preserved
@@ -232,7 +247,7 @@ ok   GNU(gnu)->tarx: hard link shares an inode
 ok   GNU(gnu)->tarx: mtime preserved
 ok   GNU(oldgnu)->tarx: list succeeds
 ...
-ok   GNU tar writes --format=ustar for the splittable tree
+ok   GNU tar writes a non-empty --format=ustar archive of the splittable tree
 ok   GNU(ustar)->tarx: extract succeeds
 ok   GNU(ustar)->tarx: diff -r byte-identical
 ok   tarx->tarx round trip extracts
@@ -301,12 +316,12 @@ ok   malformed[sp_overclaim]: no data written past the stored size
 ok   GNU tar also rejects sp_short (oracle sanity)
 ok   1000 mutated archives: no crashes
 
-172 passed, 0 failed
+173 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 172 `ok` lines and takes
+(Elided with `...` for length. The full run prints 173 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 167 tests in a couple of seconds, and `make test-asan` runs those 167
+drops to 168 tests in a couple of seconds, and `make test-asan` runs those 168
 under `-fsanitize=address,undefined`.)
 
 ## Status

@@ -42,6 +42,29 @@ assert() { local n=$1; shift; if "$@" >/dev/null 2>&1; then ok "$n"; else no "$n
 # refute <name> <cmd...>  -- passes if the command FAILS
 refute() { local n=$1; shift; if "$@" >/dev/null 2>&1; then no "$n"; else ok "$n"; fi; }
 eq()   { if [ "$2" = "$3" ]; then ok "$1"; else no "$1 (got '$2' want '$3')"; fi; }
+# same <name> <a> <b>  -- eq for two values that both come from a command.
+# An empty side is a failure, never a match.  A `stat` on a file that is not
+# there prints nothing and `eq` then compares "" with "", so thirty-three
+# checks in here used to pass when NEITHER side existed.  Measured, not
+# feared: a `tar` stub that exits 0 and prints nothing satisfied 36 of this
+# suite's oracle claims, which is zipc's defect exactly.
+same() {
+	if [ -z "$2" ] || [ -z "$3" ]; then
+		no "$1 (empty side: '$2' vs '$3' -- nothing was compared)"
+	else
+		eq "$@"
+	fi
+}
+# oracle <what> <cmd...>  -- run GNU tar for its effect and fail the run if it
+# did not exit 0.  Six of these calls dropped the status, so an oracle that
+# died having written nothing left the comparison under it reading two empty
+# strings.  Not a numbered check: a precondition, silent when it holds.
+oracle() {
+	local d=$1; shift
+	if "$@" >/dev/null 2>&1; then return 0; fi
+	no "the oracle itself failed: $d"
+	return 1
+}
 
 [ -x "$TARX" ] || { echo "no $TARX -- run make first"; exit 1; }
 
@@ -91,27 +114,40 @@ MEMBER_COUNT=$(cd "$TMP" && find tree | wc -l)
 (cd "$TMP" && "$TARX" -cf x.tar tree) 2>"$TMP/create.err"
 eq "tarx -c exits 0" "$?" 0
 assert "tarx -c is silent on stderr" test ! -s "$TMP/create.err"
-assert "GNU tar -tvf accepts a tarx archive" "$GNUTAR" -tvf "$TMP/x.tar"
+# Exit 0 is not agreement.  This read only the status, so a tar that listed
+# nothing and exited 0 passed it; the listing has to say something.
+"$GNUTAR" -tvf "$TMP/x.tar" >"$TMP/gnu.tv" 2>/dev/null; gnu_tv_rc=$?
+if [ "$gnu_tv_rc" -eq 0 ] && grep -q 'tree/a/f1$' "$TMP/gnu.tv"; then
+	ok "GNU tar -tvf accepts a tarx archive and names its members"
+else
+	no "GNU tar -tvf accepts a tarx archive and names its members (rc=$gnu_tv_rc, $(wc -l <"$TMP/gnu.tv") lines)"
+fi
 
 # GNU tar's member list must match the tree exactly (modulo dir trailing '/').
-"$GNUTAR" -tf "$TMP/x.tar" | sed 's|/$||' | sort >"$TMP/gnu.list"
+oracle "GNU tar -tf, for the member list" \
+	bash -c "set -o pipefail; '$GNUTAR' -tf '$TMP/x.tar' | sed 's|/\$||' | sort >'$TMP/gnu.list'"
 (cd "$TMP" && find tree | sort) >"$TMP/find.list"
 assert "GNU tar sees every member tarx wrote" diff -q "$TMP/gnu.list" "$TMP/find.list"
 
 mkdir -p "$TMP/gx"
-assert "GNU tar -xf extracts a tarx archive" "$GNUTAR" -xf "$TMP/x.tar" -C "$TMP/gx"
+"$GNUTAR" -xf "$TMP/x.tar" -C "$TMP/gx" 2>/dev/null; gnu_x_rc=$?
+if [ "$gnu_x_rc" -eq 0 ] && [ -f "$TMP/gx/tree/a/f1" ]; then
+	ok "GNU tar -xf extracts a tarx archive and the files are there"
+else
+	no "GNU tar -xf extracts a tarx archive and the files are there (rc=$gnu_x_rc)"
+fi
 assert "tarx->GNU: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$TMP/gx/tree"
 eq "tarx->GNU: mode 0700 preserved" "$(stat -c %a "$TMP/gx/tree/mode700")" 700
 eq "tarx->GNU: mode 0400 preserved" "$(stat -c %a "$TMP/gx/tree/mode400")" 400
 eq "tarx->GNU: symlink target preserved" "$(readlink "$TMP/gx/tree/sym")" a/f1
 eq "tarx->GNU: relative symlink preserved" "$(readlink "$TMP/gx/tree/a/b/relsym")" ../f1
 eq "tarx->GNU: dangling symlink preserved" "$(readlink "$TMP/gx/tree/dangling")" nowhere/at/all
-eq "tarx->GNU: hard link shares an inode" \
+same "tarx->GNU: hard link shares an inode" \
 	"$(stat -c %i "$TMP/gx/tree/hard")" "$(stat -c %i "$TMP/gx/tree/a/f1")"
 eq "tarx->GNU: empty file is empty" "$(stat -c %s "$TMP/gx/tree/empty")" 0
 assert "tarx->GNU: NUL-containing binary identical" \
 	cmp "$TMP/tree/a/b/binary.dat" "$TMP/gx/tree/a/b/binary.dat"
-eq "tarx->GNU: mtime preserved" \
+same "tarx->GNU: mtime preserved" \
 	"$(stat -c %Y "$TMP/gx/tree/a/f1")" "$(stat -c %Y "$TMP/tree/a/f1")"
 
 # ===================================================================== #
@@ -132,9 +168,9 @@ for fmt in gnu oldgnu posix; do
 	assert "GNU($fmt)->tarx: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$dst/tree"
 	eq "GNU($fmt)->tarx: mode 0700 preserved" "$(stat -c %a "$dst/tree/mode700")" 700
 	eq "GNU($fmt)->tarx: symlink target preserved" "$(readlink "$dst/tree/sym")" a/f1
-	eq "GNU($fmt)->tarx: hard link shares an inode" \
+	same "GNU($fmt)->tarx: hard link shares an inode" \
 		"$(stat -c %i "$dst/tree/hard")" "$(stat -c %i "$dst/tree/a/f1")"
-	eq "GNU($fmt)->tarx: mtime preserved" \
+	same "GNU($fmt)->tarx: mtime preserved" \
 		"$(stat -c %Y "$dst/tree/a/f1")" "$(stat -c %Y "$TMP/tree/a/f1")"
 done
 
@@ -144,8 +180,13 @@ done
 # pax is not optional.  Test the pure-ustar path on a tree without them.
 cp -a "$TMP/tree" "$TMP/ustree"
 rm -f "$TMP/ustree/"$(printf 'P%.0s' $(seq 150)) "$TMP/ustree/longsym"
-assert "GNU tar writes --format=ustar for the splittable tree" \
-	"$GNUTAR" --format=ustar -cf "$TMP/g_ustar.tar" -C "$TMP" ustree
+"$GNUTAR" --format=ustar -cf "$TMP/g_ustar.tar" -C "$TMP" ustree 2>/dev/null
+gnu_us_rc=$?
+if [ "$gnu_us_rc" -eq 0 ] && [ -s "$TMP/g_ustar.tar" ]; then
+	ok "GNU tar writes a non-empty --format=ustar archive of the splittable tree"
+else
+	no "GNU tar writes a non-empty --format=ustar archive of the splittable tree (rc=$gnu_us_rc)"
+fi
 mkdir -p "$TMP/tx_ustar"
 assert "GNU(ustar)->tarx: extract succeeds" "$TARX" -xf "$TMP/g_ustar.tar" -C "$TMP/tx_ustar"
 assert "GNU(ustar)->tarx: diff -r byte-identical" \
@@ -156,36 +197,37 @@ assert "GNU(ustar)->tarx: diff -r byte-identical" \
 # ===================================================================== #
 mkdir -p "$TMP/rt"
 assert "tarx->tarx round trip extracts" \
-	sh -c "'$TARX' -cf - -C '$TMP' tree | '$TARX' -xf - -C '$TMP/rt'"
+	bash -c "set -o pipefail; '$TARX' -cf - -C '$TMP' tree | '$TARX' -xf - -C '$TMP/rt'"
 assert "tarx->tarx: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$TMP/rt/tree"
 eq "tarx->tarx: mode 0700 preserved" "$(stat -c %a "$TMP/rt/tree/mode700")" 700
 eq "tarx->tarx: symlink target preserved" "$(readlink "$TMP/rt/tree/sym")" a/f1
-eq "tarx->tarx: hard link shares an inode" \
+same "tarx->tarx: hard link shares an inode" \
 	"$(stat -c %i "$TMP/rt/tree/hard")" "$(stat -c %i "$TMP/rt/tree/a/f1")"
 
 # Double round trip through GNU in the middle: tarx -> GNU -> tarx.
 mkdir -p "$TMP/mid" "$TMP/rt2"
-"$GNUTAR" -xf "$TMP/x.tar" -C "$TMP/mid"
-"$GNUTAR" -cf "$TMP/mid.tar" -C "$TMP/mid" tree
+oracle "GNU tar -xf for the triple hop" "$GNUTAR" -xf "$TMP/x.tar" -C "$TMP/mid"
+oracle "GNU tar -cf for the triple hop" "$GNUTAR" -cf "$TMP/mid.tar" -C "$TMP/mid" tree
 assert "tarx->GNU->tarx triple hop extracts" "$TARX" -xf "$TMP/mid.tar" -C "$TMP/rt2"
 assert "tarx->GNU->tarx: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$TMP/rt2/tree"
 
 # A tar archive is untrusted input, so setuid/setgid bits from one must not be
 # honoured by an unprivileged extractor.  GNU tar drops them without -p; so do
 # we, and the oracle is what says what "right" means here.
-eq "setuid bit dropped on tarx extract (matches GNU default)" \
+same "setuid bit dropped on tarx extract (matches GNU default)" \
 	"$(stat -c %a "$TMP/rt/tree/suid")" "$(stat -c %a "$TMP/gx/tree/suid")"
 refute "setuid bit is not restored from an archive" \
 	sh -c "[ \"$(stat -c %a "$TMP/rt/tree/suid")\" = 4755 ]"
 # ...but the bit IS in the archive, so `tar -xp` can get it back.
 mkdir -p "$TMP/gp"
-"$GNUTAR" -xpf "$TMP/x.tar" -C "$TMP/gp" 2>/dev/null
+oracle "GNU tar -xpf, to read the stored setuid bit back" \
+	"$GNUTAR" -xpf "$TMP/x.tar" -C "$TMP/gp"
 eq "tarx stored the setuid bit verbatim (GNU -xp restores 4755)" \
 	"$(stat -c %a "$TMP/gp/tree/suid")" 4755
 
-eq "tarx->GNU: >100 byte symlink target preserved (pax linkpath)" \
+same "tarx->GNU: >100 byte symlink target preserved (pax linkpath)" \
 	"$(readlink "$TMP/gx/tree/longsym")" "$(readlink "$TMP/tree/longsym")"
-eq "tarx->tarx: >100 byte symlink target preserved" \
+same "tarx->tarx: >100 byte symlink target preserved" \
 	"$(readlink "$TMP/rt/tree/longsym")" "$(readlink "$TMP/tree/longsym")"
 
 # ===================================================================== #
@@ -250,7 +292,7 @@ else
 	eq "GNU->tarx: tarx reads GNU's base-256 9G size" "$got" "$BIGSZ"
 	mkdir -p "$TMP/bigx"
 	assert "tarx round-trips a 9G member" \
-		sh -c "'$TARX' -cf - -C '$TMP' big | '$TARX' -xf - -C '$TMP/bigx'"
+		bash -c "set -o pipefail; '$TARX' -cf - -C '$TMP' big | '$TARX' -xf - -C '$TMP/bigx'"
 	eq "9G member extracts at full size" "$(stat -c %s "$TMP/bigx/big/big.bin")" "$BIGSZ"
 	assert "9G member is byte-identical" cmp "$TMP/big/big.bin" "$TMP/bigx/big/big.bin"
 	rm -f "$TMP/bigx/big/big.bin" "$TMP/big/big.bin"
@@ -345,21 +387,34 @@ sparse_leg() {
 		"$(python3 "$TMP/sparsefmt.py" "$ar")" "$want"
 	assert "sparse[$tag]: tarx -x succeeds" \
 		"$TARX" -xf "$ar" -C "$TMP/sp-x-$tag"
-	"$GNUTAR" -xf "$ar" -C "$TMP/sp-g-$tag" 2>/dev/null
+	# The reference extraction.  Its status was dropped, and the two stat
+	# comparisons below read it on both sides, so an oracle that extracted
+	# nothing left them comparing "" with "".
+	oracle "GNU tar -xf $tag, the reference extraction" \
+		"$GNUTAR" -xf "$ar" -C "$TMP/sp-g-$tag" || return
 	local f
 	for f in holes allhole dense; do
 		# apparent size AND allocated blocks, both against GNU's own
 		# extraction of the same archive.
-		eq "sparse[$tag]: $f size and allocation match GNU's extract" \
+		same "sparse[$tag]: $f size and allocation match GNU's extract" \
 			"$(stat -c '%s %b' "$TMP/sp-x-$tag/$f" 2>/dev/null)" \
 			"$(stat -c '%s %b' "$TMP/sp-g-$tag/$f" 2>/dev/null)"
 		assert "sparse[$tag]: $f is byte-identical to the original" \
 			cmp "$TMP/sparse/$f" "$TMP/sp-x-$tag/$f"
 	done
-	# -t must report the apparent size, not the stored one.
-	eq "sparse[$tag]: tarx -tv reports the apparent sizes" \
-		"$("$TARX" -tvf "$ar" | awk '{print $3}' | tr '\n' ' ')" \
-		"$("$GNUTAR" -tvf "$ar" | awk '{print $3}' | tr '\n' ' ')"
+	# -t must report the apparent size, not the stored one.  Both sides are
+	# whole program runs, so both statuses are read: awk succeeds on an empty
+	# pipe, and two empty listings are not two agreeing ones.
+	local tvx tvg rcx rcg
+	tvx=$("$TARX" -tvf "$ar" 2>/dev/null); rcx=$?
+	tvg=$("$GNUTAR" -tvf "$ar" 2>/dev/null); rcg=$?
+	if [ "$rcx" -ne 0 ] || [ "$rcg" -ne 0 ]; then
+		no "sparse[$tag]: tarx -tv reports the apparent sizes (tarx rc=$rcx, tar rc=$rcg)"
+	else
+		same "sparse[$tag]: tarx -tv reports the apparent sizes" \
+			"$(printf '%s\n' "$tvx" | awk '{print $3}' | tr '\n' ' ')" \
+			"$(printf '%s\n' "$tvg" | awk '{print $3}' | tr '\n' ' ')"
+	fi
 	rm -rf "$TMP/sp-x-$tag" "$TMP/sp-g-$tag" "$ar"
 }
 
@@ -373,10 +428,14 @@ sparse_leg pax1.0  1.0      --format=posix --sparse-version=1.0
 # write it back as an ordinary dense one that GNU still accepts.  tarx cannot
 # write sparse members yet, so this is the whole of the write half.
 mkdir -p "$TMP/sp-hop" "$TMP/sp-hop-out"
-"$GNUTAR" --sparse --format=gnu -cf "$TMP/sp-hop.tar" -C "$TMP/sparse" holes
-"$TARX" -xf "$TMP/sp-hop.tar" -C "$TMP/sp-hop" 2>/dev/null
+oracle "GNU tar writes the sparse member for the three-hop" \
+	"$GNUTAR" --sparse --format=gnu -cf "$TMP/sp-hop.tar" -C "$TMP/sparse" holes
+assert "sparse: tarx reads the member for the three-hop" \
+	"$TARX" -xf "$TMP/sp-hop.tar" -C "$TMP/sp-hop"
+# pipefail, and bash not sh, because the status of a pipeline is the status of
+# its LAST command: tarx could die here and GNU tar's 0 would report a pass.
 assert "sparse: tarx -> GNU reads back the de-sparsed member" \
-	sh -c "'$TARX' -cf - -C '$TMP/sp-hop' holes | '$GNUTAR' -xf - -C '$TMP/sp-hop-out'"
+	bash -c "set -o pipefail; '$TARX' -cf - -C '$TMP/sp-hop' holes | '$GNUTAR' -xf - -C '$TMP/sp-hop-out'"
 assert "sparse: GNU -> tarx -> GNU is byte-identical" \
 	cmp "$TMP/sparse/holes" "$TMP/sp-hop-out/holes"
 rm -rf "$TMP/sp-hop" "$TMP/sp-hop-out" "$TMP/sp-hop.tar" "$TMP/sparse" \
