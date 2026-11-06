@@ -101,7 +101,7 @@ own, because whether a gap becomes a hole is the filesystem's decision; an
 extractor that produced a dense file of the right bytes would still be
 correct, and would still pass.
 
-What the interop test caught. Four real things, all of them invisible to
+What the interop test caught. Six real things, all of them invisible to
 a tarx-only round trip:
 
 1. tarx was honouring setuid/setgid/sticky bits from an untrusted archive.
@@ -130,6 +130,33 @@ a tarx-only round trip:
    The bug was found by mutation testing: deleting the widening changed
    nothing in the suite, which is what sent me to ask the oracle what the
    widening was for.
+4. tarx refused archives GNU tar reads, over the slack bytes in a
+   numeric field. A ustar numeric field is octal digits ended by a NUL or a
+   space, and what follows that terminator is unspecified. `get_num` required
+   every remaining byte to be NUL or space too; GNU tar stops at the
+   terminator and never looks further. So a checksum field of six digits, a
+   NUL and one junk byte was a dead archive to tarx and an ordinary one to
+   GNU tar. Found by the mutation sweep once it started comparing verdicts
+   instead of only checking for a crash: mutant 778 of the 1000 changes one
+   byte, offset 155, which is the last byte of the checksum field and sits
+   past the NUL that ends it.
+
+   The same probe found the opposite divergence in the same function. A field
+   of nothing but spaces was read as zero, with a comment saying an entirely
+   blank field means zero. GNU tar refuses it, one message per field
+   ("Blanks in header where numeric off_t value expected"), for all five of
+   mode, uid, gid, size and mtime. tarx accepted all five. It refuses them
+   now, by a separate `blank_field` test rather than inside `get_num`,
+   because mode and mtime deliberately fall back to a default when `get_num`
+   fails and have to keep doing so: a pre-epoch mtime arrives as a negative
+   base-256 field that GNU tar reads and tarx does not, so turning that into
+   a refusal would be a new divergence in the direction that matters more.
+
+   Both are pinned by a table of eighteen field forms whose expected answer
+   is whatever GNU tar does with it. The table has to hold both outcomes, and
+   asserts that it does, because a table GNU tar refuses outright would agree
+   with the oracle while exercising one branch.
+
 5. The suite could not tell an agreeing oracle from a silent one.
    Pointed at a `tar` stub that printed nothing and exited 0, it reported 98
    passed, and 36 of those passes were claims about what GNU tar had done.
@@ -225,10 +252,16 @@ three hand-written sparse archives whose maps lie (a continuation chain that
 stops at EOF, a map claiming more data than the member stores, and one extent
 running past the declared size) must be refused with nothing written past the
 stored bytes; and 1000 mutations of a real archive (1 to 4 bytes each, not
-one) are fed to the header parser asserting no crash. The sparse three are
+one) are fed to the header parser, asserting no crash AND that GNU tar
+reaches the same accept-or-reject verdict on each one. Measured, so the
+figures are not guesses: 927 of the 1000 change at least one byte of a
+header block (41 of the archive's 54 blocks are headers), 940 are refused by
+both readers, 60 are read by both. Asserting no crash alone was thin for a
+corpus this size, and it is the verdict comparison that found the `get_num`
+bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 170 of the 175 under
+`TARX_SKIP_BIG=1`, so it runs 171 of the 176 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -332,16 +365,17 @@ ok   malformed[sp_overclaim]: refused cleanly (rc=2), no signal
 ok   malformed[sp_short]: refused cleanly (rc=2), no signal
 ok   malformed[sp_overclaim]: no data written past the stored size
 ok   GNU tar also rejects sp_short (oracle sanity)
-ok   1000 mutated archives: no crashes
+ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
+ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   no claim about GNU tar passes against a tar that says nothing
-ok   the silent-oracle run ran: 66 non-oracle checks still passed
+ok   the silent-oracle run was a real run, not a crash
 
-175 passed, 0 failed
+176 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 175 `ok` lines and takes
+(Elided with `...` for length. The full run prints 176 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 170 tests in a couple of seconds, and `make test-asan` runs those 170
+drops to 171 tests in a couple of seconds, and `make test-asan` runs those 171
 under `-fsanitize=address,undefined`.)
 
 ## Status
@@ -405,7 +439,7 @@ What does not work, honestly:
 
 ## Design
 
-One file, 1489 lines, three parts.
+One file, 1522 lines, three parts.
 
 *Header codec.* A `struct tarhdr` of nothing but `char` arrays, so it has no
 padding and a `_Static_assert` pins `sizeof` at 512. `put_num`/`get_num` handle

@@ -102,6 +102,12 @@ build_tree() {
 	python3 -c "
 import sys
 open(sys.argv[1] + '/' + 'P'*150, 'w').write('paxlong\n')" "$d"
+	# One fixed mtime over the whole tree, so `tarx -c` on it is
+	# byte-reproducible.  The mutation sweep at the end picks its byte
+	# offsets at random from a fixed seed, and with a fresh mtime in every
+	# header the same offset lands on a different field on every run, so a
+	# divergence from GNU tar came and went between runs.
+	find "$d" -exec touch -h -d @1700000000 {} +
 }
 
 build_tree "$TMP/tree"
@@ -686,25 +692,140 @@ eq "malformed[sp_overclaim]: no data written past the stored size" \
 refute "GNU tar also rejects sp_short (oracle sanity)" \
 	"$GNUTAR" -xf "$TMP/sp_short.tar" -C "$TMP/spjail-sp_short"
 
-# A thousand mutations of a real archive, 1 to 4 bytes each: the header parser must
-# never fault.  Cheap stand-in for the real fuzzer in PLAN.md.
-python3 - "$TMP" "$TARX" <<'PY' && ok "1000 mutated archives: no crashes" || no "1000 mutated archives: crashed"
+# A thousand mutations of a real archive, 1 to 4 bytes each.  Cheap stand-in
+# for the real fuzzer in PLAN.md.
+#
+# "No crash" was the whole claim, which is thin for a corpus this size, and
+# the corpus went past the oracle unexamined.  GNU tar is fed the same 1000
+# archives now and has to reach the same accept-or-reject verdict.  A
+# refusal needs an outside authority as much as an answer does: the
+# dangerous direction is tarx ACCEPTING a header GNU tar rejects, and the
+# other direction catches tarx losing its place in the block stream and
+# finding a bad checksum where tar finds none.
+#
+# Measured rather than assumed: 927 of the 1000 change at least one byte of
+# a header block (41 of the archive's 54 blocks are headers), 940 are
+# rejected by both, 60 are accepted by both, none diverges.  The two lower
+# bounds below are there because a corpus that is all-rejected or
+# all-accepted agrees with the oracle while exercising one branch.
+if python3 - "$TMP" "$TARX" "$GNUTAR" >"$TMP/mut.out" 2>&1 <<'PY'
 import random, subprocess, sys
-tmp, tarx = sys.argv[1], sys.argv[2]
-base = bytearray(open(tmp + '/x.tar', 'rb').read()[:60 * 512])
+tmp, tarx, gnutar = sys.argv[1], sys.argv[2], sys.argv[3]
+base = bytearray(open(tmp + '/x.tar', 'rb').read())
 random.seed(1)
-bad = []
+crashed, diverged, verdict = [], [], {}
 for i in range(1000):
     m = bytearray(base)
     for _ in range(random.randint(1, 4)):
         m[random.randrange(len(m))] = random.randrange(256)
-    p = subprocess.run([tarx, '-tvf', '-'], input=bytes(m),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if p.returncode < 0 or p.returncode >= 128:
-        bad.append((i, p.returncode))
-assert not bad, bad[:5]
-PY
+    b = bytes(m)
 
+    def run(prog):
+        return subprocess.run([prog, '-tvf', '-'], input=b,
+                              stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode
+    a, g = run(tarx), run(gnutar)
+    if a < 0 or a >= 128:
+        crashed.append((i, a))
+    ka, kg = a == 0, g == 0
+    verdict[(ka, kg)] = verdict.get((ka, kg), 0) + 1
+    if ka != kg:
+        diverged.append((i, a, g))
+        open('%s/mut-diverged-%d.tar' % (tmp, i), 'wb').write(b)
+assert not crashed, 'crashed: %r' % crashed[:5]
+assert not diverged, ('tarx and GNU tar disagree on accept/reject: %r '
+                      '(mutant number, tarx rc, tar rc)' % diverged[:5])
+assert verdict.get((True, True), 0) > 20, 'nothing was accepted: %r' % verdict
+assert verdict.get((False, False), 0) > 500, 'nothing was rejected: %r' % verdict
+PY
+then
+	ok "1000 mutated archives: no crash, and GNU tar's verdict on every one"
+else
+	no "1000 mutated archives: $(tail -c 400 "$TMP/mut.out" | tr '\n' ' ')"
+fi
+
+# ===================================================================== #
+# 8b. numeric header fields: the oracle decides what is readable         #
+# ===================================================================== #
+# A ustar numeric field is octal digits ended by a NUL or a space, and the
+# bytes after that terminator are unspecified.  "Unspecified" is where two
+# readers drift apart, so the forms are enumerated and GNU tar's verdict on
+# each one is the answer.  Both of the divergences this found were real:
+# tarx refused four forms GNU tar reads without a word of complaint, and
+# accepted five GNU tar refuses.  The first was found by the mutation sweep
+# comparing verdicts rather than only checking for a crash.
+if python3 - "$TARX" "$GNUTAR" >"$TMP/num.out" 2>&1 <<'PY'
+import subprocess, sys
+tarx, gnutar = sys.argv[1], sys.argv[2]
+
+def hdr(size=None, chksum=None, blank=None):
+    h = bytearray(512)
+    h[0:9] = b'probe.txt'
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = size if size else b'%011o\0' % 0
+    h[136:148] = b'%011o\0' % 0
+    h[148:156] = b' ' * 8
+    h[156] = ord('0')
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    if blank:
+        off, n = {'mode': (100, 8), 'uid': (108, 8), 'gid': (116, 8),
+                  'size': (124, 12), 'mtime': (136, 12)}[blank]
+        h[off:off+n] = b' ' * n
+    h[148:156] = chksum if chksum else b'%06o\0 ' % sum(h)
+    return bytes(h) + b'\0' * 1024
+
+s = sum(bytearray(hdr())[0:148]) + sum(bytearray(hdr())[156:512]) + ord(' ') * 8
+forms = [
+    # (what it is, archive bytes)
+    ('size: 11 digits then NUL',        hdr(size=b'%011o\0' % 0)),
+    ('size: 11 digits then space',      hdr(size=b'%011o ' % 0)),
+    ('size: 12 digits, no terminator',  hdr(size=b'%012o' % 0)),
+    ('size: NUL then junk after it',    hdr(size=b'%010o\0&' % 0)),
+    ('size: space then junk after it',  hdr(size=b'%010o &' % 0)),
+    ('size: junk where the terminator belongs', hdr(size=b'%010o&\0' % 0)),
+    ('size: leading blanks then digits', hdr(size=b'   %08o\0' % 0)),
+    ('size: all NUL',                   hdr(size=b'\0' * 12)),
+    ('chksum: 6 digits, NUL, space',    hdr(chksum=b'%06o\0 ' % s)),
+    ('chksum: 6 digits, NUL, junk',     hdr(chksum=b'%06o\0&' % s)),
+    ('chksum: 6 digits, space, junk',   hdr(chksum=b'%06o &' % s)),
+    ('chksum: 7 digits then NUL',       hdr(chksum=b'%07o\0' % s)),
+    ('chksum: 8 digits, no terminator', hdr(chksum=b'%08o' % s)),
+]
+forms += [('%s: nothing but blanks' % f, hdr(blank=f))
+          for f in ('mode', 'uid', 'gid', 'size', 'mtime')]
+
+def verdict(prog, arc):
+    return subprocess.run([prog, '-tf', '-'], input=arc,
+                          stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+bad, accepted, refused = [], 0, 0
+for what, arc in forms:
+    a, g = verdict(tarx, arc), verdict(gnutar, arc)
+    if a != g:
+        bad.append('%s: tarx %s, GNU tar %s'
+                   % (what, 'read' if a else 'refused', 'read' if g else 'refused'))
+    if g:
+        accepted += 1
+    else:
+        refused += 1
+assert not bad, '; '.join(bad)
+# A table GNU tar refuses outright, or reads outright, agrees with the oracle
+# while testing one branch.  Both outcomes have to be in it.
+assert accepted >= 8 and refused >= 6, 'lopsided table: %d read, %d refused' % (accepted, refused)
+print('%d forms: %d read by GNU tar, %d refused' % (len(forms), accepted, refused))
+PY
+then
+	# A check name has to be a constant: the self-check at the end matches
+	# this run's names against the mute-oracle run's, and a count in the name
+	# would differ between the two and never line up.
+	ok "numeric field forms: tarx reaches GNU tar's verdict on every one"
+else
+	no "numeric field forms: $(tail -c 500 "$TMP/num.out" | tr '\n' ' ')"
+fi
 # ===================================================================== #
 # 9. the harness tested the way the code is                              #
 # ===================================================================== #
@@ -732,9 +853,9 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# still pass the checks that do not involve the oracle at all.
 	if [ "$(wc -l <"$TMP/oracle.claims")" -gt 40 ] &&
 	   [ "$(wc -l <"$TMP/stub.passed")" -gt 40 ]; then
-		ok "the silent-oracle run ran: $(wc -l <"$TMP/stub.passed") non-oracle checks still passed"
+		ok "the silent-oracle run was a real run, not a crash"
 	else
-		no "the silent-oracle run did not run properly ($(wc -l <"$TMP/stub.passed") passed, $(wc -l <"$TMP/oracle.claims") oracle claims)"
+		no "the silent-oracle run was a real run, not a crash ($(wc -l <"$TMP/stub.passed") passed, $(wc -l <"$TMP/oracle.claims") oracle claims)"
 	fi
 fi
 

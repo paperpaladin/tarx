@@ -199,23 +199,51 @@ static int get_num(const char *p, size_t n, uint64_t *out)
 
 	uint64_t v = 0;
 	size_t i = 0;
-	while (i < n && (u[i] == ' ' || u[i] == '\0'))
+	/* GNU tar skips leading blanks, then reads octal digits.  A field that
+	 * is nothing but blanks is an error there, one message per field
+	 * ("Blanks in header where numeric off_t value expected"), while a
+	 * field that begins with NUL reads as zero.  This used to treat both
+	 * as zero, which accepted five headers GNU tar refuses: one for each
+	 * of mode, uid, gid, size and mtime.  The oracle decides. */
+	while (i < n && (u[i] == ' ' || u[i] == '\t'))
 		i++;
-	if (i == n) {		/* an entirely blank field means zero */
-		*out = 0;
-		return 0;
-	}
+	if (i == n)
+		return -1;		/* nothing but blanks */
 	for (; i < n && u[i] >= '0' && u[i] <= '7'; i++) {
 		if (v > (UINT64_MAX >> 3))
 			return -1;
 		v = v * 8 + (uint64_t)(u[i] - '0');
 	}
-	while (i < n && (u[i] == ' ' || u[i] == '\0'))
-		i++;
-	if (i != n)
+	/* The digits end at the first NUL or space, and whatever follows that
+	 * terminator is not part of the number.  This used to require every
+	 * remaining byte to be NUL or space as well, which refuses archives
+	 * GNU tar reads without comment: a checksum field of six digits, a
+	 * NUL and one junk byte is the exact case, and real archives do carry
+	 * junk in the slack.  Garbage where the terminator should be is still
+	 * an error, and GNU tar agrees on that one.  Found by feeding the
+	 * header-mutation corpus through both readers and comparing the
+	 * accept-or-reject verdict instead of only checking for a crash. */
+	if (i < n && u[i] != ' ' && u[i] != '\0')
 		return -1;
 	*out = v;
 	return 0;
+}
+
+/* A numeric field of nothing but blanks is not a value GNU tar will read: it
+ * refuses the header with "Blanks in header where numeric off_t value
+ * expected", one message per field.  get_num rejects it too, but mode and
+ * mtime fall back to a default when get_num fails, and they have to, because
+ * a pre-epoch mtime arrives as a negative base-256 field that GNU tar reads
+ * and tarx does not.  Falling back for a blank field invents a mode for a
+ * header the authority calls corrupt, so the blank case is tested on its own.
+ * uid and gid are in here although tarx never reads their values, because
+ * GNU tar does, and the hard invariant is that the two agree. */
+static int blank_field(const char *p, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		if (p[i] != ' ' && p[i] != '\t')
+			return 0;
+	return 1;
 }
 
 /* The checksum is the unsigned sum of all 512 header bytes *with the 8-byte
@@ -1210,6 +1238,11 @@ static void do_read(int extract)
 		if (get_num(h.chksum, 8, &cs) < 0 ||
 		    ((uint64_t)u != cs && (uint64_t)s != cs))
 			die("header checksum mismatch -- not a tar archive, or corrupt");
+
+		if (blank_field(h.mode, 8) || blank_field(h.uid, 8) ||
+		    blank_field(h.gid, 8) || blank_field(h.size, 12) ||
+		    blank_field(h.mtime, 12))
+			die("blanks in header where a numeric value was expected");
 
 		uint64_t size, mode, mtime;
 		if (get_num(h.size, 12, &size) < 0)
