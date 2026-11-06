@@ -72,8 +72,17 @@ exactly two zero blocks and no more.
 8 GiB. A 9 GiB (`truncate -s 9G`) member, piped so neither side needs 9 GiB
 of archive on disk: `tarx -cf - | tar -tvf -` must report 9663676416, and
 `tar -cf - | tarx -tvf -` must too, and `tarx -cf - | tarx -xf -` must produce a
-file `cmp` calls identical. If the filesystem refuses the 9 GiB file the harness
-says so and skips, instead of passing quietly.
+file `cmp` calls identical. If there is not room for it the harness says so
+and skips, instead of passing quietly.
+
+The skip used to be decided by whether `truncate -s 9G` succeeded, and that
+is the wrong question: `truncate` makes a sparse file, so it succeeds on a
+filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
+zeros, because tarx has no hole detection on the write side, so it needs the
+space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
+failures where the paragraph above promised a skip. The guard reads the free
+space from `stat -f` now, and the same clone runs 173 checks and prints which
+five it left out and why.
 
 Sparse members. GNU tar has written four sparse encodings over the years
 and the installed 1.35 can still produce all four, so the suite drives all

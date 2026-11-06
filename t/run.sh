@@ -287,8 +287,19 @@ PY
 # ===================================================================== #
 BIGSZ=9663676416
 BIG_RAN=0
+# `truncate -s 9G` makes a SPARSE file, so it succeeds on a filesystem far
+# too small to hold one.  That was the whole guard, and the extracted copy is
+# written as 9 GiB of literal zeros, because tarx has no hole detection on
+# the write side, so it needs the space for real.  A fresh clone on a 7.7 GiB
+# /tmp therefore reported three failures here rather than the skip this
+# suite's README promised.  Ask the filesystem how much room it has.
+BIG_NEED=10737418240
+bigfree=$(( $(stat -f -c %a "$TMP") * $(stat -f -c %S "$TMP") ))
 if [ "${TARX_SKIP_BIG:-0}" = 1 ]; then
 	echo "skip big-file (base-256) tests: TARX_SKIP_BIG=1"
+elif [ "$bigfree" -lt "$BIG_NEED" ]; then
+	echo "skip big-file (base-256) tests: $((bigfree / 1048576)) MiB free under" \
+		"$TMP, and the 9 GiB member needs $((BIG_NEED / 1048576)) MiB written out"
 elif ! (mkdir -p "$TMP/big" && truncate -s 9G "$TMP/big/big.bin") 2>/dev/null; then
 	echo "skip big-file (base-256) tests: filesystem will not make a 9G file"
 else
