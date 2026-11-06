@@ -286,11 +286,13 @@ PY
 # 6. base-256 size encoding: a 9 GiB member                             #
 # ===================================================================== #
 BIGSZ=9663676416
+BIG_RAN=0
 if [ "${TARX_SKIP_BIG:-0}" = 1 ]; then
 	echo "skip big-file (base-256) tests: TARX_SKIP_BIG=1"
 elif ! (mkdir -p "$TMP/big" && truncate -s 9G "$TMP/big/big.bin") 2>/dev/null; then
 	echo "skip big-file (base-256) tests: filesystem will not make a 9G file"
 else
+	BIG_RAN=1
 	# Piped so neither side needs 9 GiB of archive on disk.
 	got=$("$TARX" -cf - -C "$TMP" big | "$GNUTAR" -tvf - | awk '/big.bin/{print $3}')
 	eq "tarx->GNU: GNU tar reads our base-256 9G size" "$got" "$BIGSZ"
@@ -554,6 +556,11 @@ assert "GNU tar -P really stored '../escape' (oracle sanity)" \
 assert "GNU tar -P really stored an absolute path (oracle sanity)" \
 	sh -c "'$GNUTAR' -tf '$TMP/evil/gnu_absolute_real.tar' | grep -qx '/tmp/tarx-should-never-write-this'"
 EVILS="$EVILS gnu_dotdot_real gnu_absolute_real"
+
+# Against a literal, because a case quietly dropping out of mkevil.py's table
+# would not fail anything: the loop below would just go round fewer times and
+# the suite would report a smaller all-green number.
+eq "fifteen hostile archives, no more and no fewer" "$(printf '%s\n' $EVILS | wc -l)" 15
 
 # One canary per absolute path the evil archives aim at. There used to be
 # only /tmp/tarx-should-never-write-this, and the `abs_prefix` member aims at
@@ -858,6 +865,19 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 		no "the silent-oracle run was a real run, not a crash ($(wc -l <"$TMP/stub.passed") passed, $(wc -l <"$TMP/oracle.claims") oracle claims)"
 	fi
 fi
+
+# The count, against a literal written here.  An assertion that stops running
+# is not a failure, it is an absence: derx broke its own t/run.sh twenty ways
+# and ten of them left it reporting the full green count.  Keep this in step
+# with the README in the same commit that moves either.
+#
+# A run that is already red can fail this as well.  The `oracle` helper and
+# the "archive was never built" branch report and skip, which changes the
+# total, and that is the right way round: a short run is a red run.
+want=178
+[ "$BIG_RAN" = 1 ] || want=$((want - 5))
+[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 2))
+eq "the suite ran all $want of the checks it has" "$((pass + fail + 1))" "$want"
 
 echo
 echo "$pass passed, $fail failed"

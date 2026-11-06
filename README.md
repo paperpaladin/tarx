@@ -190,9 +190,18 @@ The list of such checks is taken from the names the real run just passed, not
 from a literal in the file, so a new oracle check is covered the day it is
 written.
 
-The second of the two asserts the stub run was a run: 66 checks that do not
+The second of the two asserts the stub run was a run: the checks that do not
 involve GNU tar at all still pass under it, so a stub run that died on line
 one cannot report that nothing passed vacuously.
+
+Two more cheap guards against the harness going quiet. The total number of
+checks is asserted against a literal in `t/run.sh`, because an assertion that
+stops running is not a failure, it is an absence, and a shorter all-green run
+reads the same as a complete one. And the number of hostile archives is
+asserted against 15, so a case dropping out of the table in `mkevil.py` turns
+red instead of making the loop go round fewer times. Both were watched: a
+deleted `eq` reports 172 against 173, and removing `symdeep` reports 14
+archives and three missing checks.
 
 Both were watched red. Degrading `same` back to `eq` turns up 19 vacuous
 passes by name, including all fifteen sparse allocation checks; making the
@@ -261,7 +270,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 171 of the 176 under
+`TARX_SKIP_BIG=1`, so it runs 173 of the 178 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -332,6 +341,7 @@ ok   sparse[pax1.0]: tarx -tv reports the apparent sizes
 ok   sparse: GNU -> tarx -> GNU is byte-identical
 ok   GNU tar -P really stored '../escape' (oracle sanity)
 ok   GNU tar -P really stored an absolute path (oracle sanity)
+ok   fifteen hostile archives, no more and no fewer
 ok   refuse[abs_prefix]: nonzero exit and a REFUSING message
 ok   refuse[abs_prefix]: nothing written beside the destination
 ok   refuse[abs_prefix]: payload never written
@@ -369,13 +379,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   no claim about GNU tar passes against a tar that says nothing
 ok   the silent-oracle run was a real run, not a crash
+ok   the suite ran all 178 of the checks it has
 
-176 passed, 0 failed
+178 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 176 `ok` lines and takes
+(Elided with `...` for length. The full run prints 178 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 171 tests in a couple of seconds, and `make test-asan` runs those 171
+drops to 173 tests in a couple of seconds, and `make test-asan` runs those 173
 under `-fsanitize=address,undefined`.)
 
 ## Status
