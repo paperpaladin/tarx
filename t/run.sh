@@ -68,6 +68,24 @@ oracle() {
 
 [ -x "$TARX" ] || { echo "no $TARX -- run make first"; exit 1; }
 
+# GNU tar is the only oracle for nearly every fact in here, so a run without
+# it is not a reduced run.  With GNUTAR pointing at nothing this printed 45
+# failures and 68 passes, and not one of the 45 says anything about tarx.
+# A missing oracle is a refusal: one line, exit 2, nothing claimed.  The
+# version string is checked and not just the exit status, because bsdtar
+# answers to the name `tar` and does not have --format=oldgnu or
+# --sparse-version, so it would produce the same wall of red.
+gnuver=$("$GNUTAR" --version 2>/dev/null | head -1)
+case $gnuver in
+*"GNU tar"*) ;;
+*)
+	echo "$0: GNU tar is the oracle for every claim in this suite and" >&2
+	echo "$0: '$GNUTAR' is not it (--version said: ${gnuver:-nothing})." >&2
+	echo "$0: install GNU tar or set GNUTAR, rather than report on a run without one." >&2
+	exit 2
+	;;
+esac
+
 # ===================================================================== #
 # the tree under test                                                   #
 # ===================================================================== #
@@ -857,7 +875,12 @@ fi
 # Runs in a child with TARX_SELFTEST=1 set, which is what stops the recursion.
 if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	mkdir -p "$TMP/stub"
-	printf '#!/bin/sh\nexit 0\n' >"$TMP/stub/tar"
+	# The stub answers --version with a GNU tar line and is mute about
+	# everything else, so it gets past the gate at the top of this file and
+	# the child tests the thing meant here: an oracle that ran and reported
+	# on nothing.  "Not installed" is the separate case below.
+	printf '#!/bin/sh\ncase $1 in --version) echo "tar (GNU tar) 0.0-stub";; esac\nexit 0\n' \
+		>"$TMP/stub/tar"
 	chmod +x "$TMP/stub/tar"
 	TARX_SELFTEST=1 TARX_SKIP_BIG=1 GNUTAR="$TMP/stub/tar" \
 		"$HERE/run.sh" >"$TMP/stub.out" 2>&1
@@ -875,6 +898,17 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	else
 		no "the silent-oracle run was a real run, not a crash ($(wc -l <"$TMP/stub.passed") passed, $(wc -l <"$TMP/oracle.claims") oracle claims)"
 	fi
+
+	# With no oracle at all the answer is a refusal, not a wall of red.
+	noor=$(TARX_SELFTEST=1 GNUTAR="$TMP/stub/absent-tar" "$HERE/run.sh" 2>&1)
+	noor_rc=$?
+	noor_lines=$(printf '%s\n' "$noor" | wc -l)
+	if [ "$noor_rc" -eq 2 ] && [ "$noor_lines" -le 4 ] &&
+	   printf '%s' "$noor" | grep -q 'is the oracle for every claim'; then
+		ok "with no GNU tar at all the suite refuses instead of reporting on nothing"
+	else
+		no "with no GNU tar at all the suite refuses instead of reporting on nothing (rc=$noor_rc, $noor_lines lines)"
+	fi
 fi
 
 # The count, against a literal written here.  An assertion that stops running
@@ -885,7 +919,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=178
+want=179
 [ "$BIG_RAN" = 1 ] || want=$((want - 5))
 [ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 2))
 eq "the suite ran all $want of the checks it has" "$((pass + fail + 1))" "$want"

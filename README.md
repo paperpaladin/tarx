@@ -212,6 +212,16 @@ red instead of making the loop go round fewer times. Both were watched: a
 deleted `eq` reports 172 against 173, and removing `symdeep` reports 14
 archives and three missing checks.
 
+With no GNU tar at all, `t/run.sh` exits 2 after three lines. It used to run
+anyway and print 45 failures beside 68 passes, and not one of the 45 said
+anything about tarx. GNU tar is the only oracle for nearly every fact here,
+so a run without it is not a reduced run, and a missing oracle is a refusal
+rather than a quiet skip or a wall of red. The check is on the version
+string, not the exit status, because bsdtar answers to the name `tar` and has
+neither `--format=oldgnu` nor `--sparse-version`, so it would produce the
+same wall. That refusal is itself a case: the suite runs itself once more
+with `GNUTAR` pointing at nothing and requires exit 2 and a handful of lines.
+
 Both were watched red. Degrading `same` back to `eq` turns up 19 vacuous
 passes by name, including all fifteen sparse allocation checks; making the
 `-tvf` check read only tar's exit status again turns up that one.
@@ -279,7 +289,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 173 of the 178 under
+`TARX_SKIP_BIG=1`, so it runs 174 of the 179 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -388,14 +398,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   no claim about GNU tar passes against a tar that says nothing
 ok   the silent-oracle run was a real run, not a crash
-ok   the suite ran all 178 of the checks it has
+ok   with no GNU tar at all the suite refuses instead of reporting on nothing
+ok   the suite ran all 179 of the checks it has
 
-178 passed, 0 failed
+179 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 178 `ok` lines and takes
+(Elided with `...` for length. The full run prints 179 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 173 tests in a couple of seconds, and `make test-asan` runs those 173
+drops to 174 tests in a couple of seconds, and `make test-asan` runs those 174
 under `-fsanitize=address,undefined`.)
 
 ## Status
