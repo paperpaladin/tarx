@@ -921,7 +921,11 @@ fi
 # total, and that is the right way round: a short run is a red run.
 want=179
 [ "$BIG_RAN" = 1 ] || want=$((want - 5))
-[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 2))
+# Section 9 holds three counted checks and this subtracted two for them.  The
+# child run that reaches it is always red for other reasons, so the arithmetic
+# was never seen to be wrong; `TARX_SELFTEST=1 t/run.sh` against the real GNU
+# tar is the only green path through here and it reported "got 171 want 172".
+[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 3))
 eq "the suite ran all $want of the checks it has" "$((pass + fail + 1))" "$want"
 
 echo
