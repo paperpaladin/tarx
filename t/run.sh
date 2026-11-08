@@ -891,22 +891,26 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# saying "179 passed, 0 failed": no() not incrementing fail, the last
 	# line's `[ "$fail" -eq 0 ]` replaced by true, and eq() always taking
 	# the true branch.  The child goes green under all three too, so
-	# requiring it to be red BY COUNT kills them.  A direct exit, not a
-	# no(): a failure counter that has been deleted cannot report itself.
+	# requiring it to be red BY COUNT kills the first two, and requiring
+	# the vacuity list below to be empty kills the third, since with eq()
+	# stuck true the child passes 21 claims about a mute oracle.  All of it
+	# reported by a direct exit rather than a no(), because a failure
+	# counter that has been deleted cannot report itself, and a comparator
+	# that always agrees cannot report that it does.
 	# Measured on the clean tree: the child reports 66 passed, 101 failed.
 	stub_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/stub.out")
-	if [ "$stub_rc" -eq 0 ] || [ "${stub_fail:-0}" -lt 50 ]; then
-		echo "$0: BROKEN: run against an oracle that says nothing, this" >&2
-		echo "$0: suite exited $stub_rc and reported ${stub_fail:-no} failures." >&2
-		echo "$0: its reporting path does not work, so nothing it says is a result." >&2
-		exit 3
-	fi
 	sed -n 's/^ok   //p' "$TMP/stub.out" | sort >"$TMP/stub.passed"
 	sort -u "$TMP/passed.list" | grep -E 'GNU|oracle sanity|sparse\[' \
 		>"$TMP/oracle.claims"
 	vacuous=$(comm -12 "$TMP/oracle.claims" "$TMP/stub.passed" | tr '\n' ';')
-	eq "no claim about GNU tar passes against a tar that says nothing" \
-		"$vacuous" ""
+	if [ "$stub_rc" -eq 0 ] || [ "${stub_fail:-0}" -lt 50 ] ||
+	   [ -n "$vacuous" ]; then
+		echo "$0: BROKEN: run against an oracle that says nothing, this" >&2
+		echo "$0: suite exited $stub_rc, reported ${stub_fail:-no} failures," >&2
+		echo "$0: and passed these claims about it anyway: ${vacuous:-none}" >&2
+		echo "$0: its reporting path does not work, so nothing it says is a result." >&2
+		exit 3
+	fi
 	# and the stub run has to have been a real run, not a crash: it must
 	# still pass the checks that do not involve the oracle at all.
 	if [ "$(wc -l <"$TMP/oracle.claims")" -gt 40 ] &&
@@ -936,13 +940,14 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=179
+want=178
 [ "$BIG_RAN" = 1 ] || want=$((want - 5))
-# Section 9 holds three counted checks and this subtracted two for them.  The
+# Section 9 holds two counted checks and the rest of its verdict is a direct
+# exit.  This subtracted two for three of them before the third moved.  The
 # child run that reaches it is always red for other reasons, so the arithmetic
 # was never seen to be wrong; `TARX_SELFTEST=1 t/run.sh` against the real GNU
 # tar is the only green path through here and it reported "got 171 want 172".
-[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 3))
+[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 2))
 eq "the suite ran all $want of the checks it has" "$((pass + fail + 1))" "$want"
 
 echo
