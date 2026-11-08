@@ -884,6 +884,23 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	chmod +x "$TMP/stub/tar"
 	TARX_SELFTEST=1 TARX_SKIP_BIG=1 GNUTAR="$TMP/stub/tar" \
 		"$HERE/run.sh" >"$TMP/stub.out" 2>&1
+	stub_rc=$?
+	# That child is this whole file run again, so its verdict is the only
+	# thing in here that tests the reporting path -- and it was dropped on
+	# the floor.  Three one-line edits to this file each left the suite
+	# saying "179 passed, 0 failed": no() not incrementing fail, the last
+	# line's `[ "$fail" -eq 0 ]` replaced by true, and eq() always taking
+	# the true branch.  The child goes green under all three too, so
+	# requiring it to be red BY COUNT kills them.  A direct exit, not a
+	# no(): a failure counter that has been deleted cannot report itself.
+	# Measured on the clean tree: the child reports 66 passed, 101 failed.
+	stub_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/stub.out")
+	if [ "$stub_rc" -eq 0 ] || [ "${stub_fail:-0}" -lt 50 ]; then
+		echo "$0: BROKEN: run against an oracle that says nothing, this" >&2
+		echo "$0: suite exited $stub_rc and reported ${stub_fail:-no} failures." >&2
+		echo "$0: its reporting path does not work, so nothing it says is a result." >&2
+		exit 3
+	fi
 	sed -n 's/^ok   //p' "$TMP/stub.out" | sort >"$TMP/stub.passed"
 	sort -u "$TMP/passed.list" | grep -E 'GNU|oracle sanity|sparse\[' \
 		>"$TMP/oracle.claims"
