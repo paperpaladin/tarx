@@ -91,8 +91,24 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 173 checks and prints which
+space from `stat -f` now, and the same clone runs 176 checks and prints which
 five it left out and why.
+
+### What a fresh clone gets
+
+All of it. `git clone` into an empty directory with no sibling repositories,
+`make && make test`: 181 passed, 0 failed, in 37 seconds. The corpus is not
+on this machine, it is built by the suite: `build_tree` makes the 40-member
+fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
+malformed and numeric-field archives come from `python3` heredocs in
+`t/run.sh`. Nothing is read from `../`, nothing is downloaded, and no fixture
+is committed.
+
+What the clone needs from outside is GNU tar, which it refuses to run
+without; `python3`, which it does not check for and would fail noisily on;
+and 10 GiB of free space under `t/`, which it checks and skips loudly. The
+same clone placed on the 7.7 GiB `/tmp` instead reports 176 passed, 0 failed
+and one `skip big-file (base-256) tests` line naming the shortfall.
 
 Sparse members. GNU tar has written four sparse encodings over the years
 and the installed 1.35 can still produce all four, so the suite drives all
