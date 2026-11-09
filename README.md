@@ -241,6 +241,12 @@ them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
 reports 0 against 181.
 
+The vacuity half of the gate has its own message, because it has a second
+cause that has nothing to do with the reporting path: a `tarx` binary
+replaced by `exit 0` trips it rather than the count, since thirteen checks
+whose names mention GNU tar pass in both the real run and the mute one when
+neither side of them does anything.
+
 Two more cheap guards against the harness going quiet. The total number of
 checks is asserted against a literal in `t/run.sh`, because an assertion that
 stops running is not a failure, it is an absence, and a shorter all-green run

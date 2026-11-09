@@ -955,12 +955,23 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	sort -u "$TMP/passed.list" | grep -E 'GNU|oracle sanity|sparse\[' \
 		>"$TMP/oracle.claims"
 	vacuous=$(comm -12 "$TMP/oracle.claims" "$TMP/stub.passed" | tr '\n' ';')
-	if [ "$stub_rc" -eq 0 ] || [ "${stub_fail:-0}" -lt 50 ] ||
-	   [ -n "$vacuous" ]; then
+	if [ "$stub_rc" -eq 0 ] || [ "${stub_fail:-0}" -lt 50 ]; then
 		echo "$0: BROKEN: run against an oracle that says nothing, this" >&2
-		echo "$0: suite exited $stub_rc, reported ${stub_fail:-no} failures," >&2
-		echo "$0: and passed these claims about it anyway: ${vacuous:-none}" >&2
+		echo "$0: suite exited $stub_rc and reported ${stub_fail:-no} failures." >&2
 		echo "$0: its reporting path does not work, so nothing it says is a result." >&2
+		exit 3
+	fi
+	# Separate message, because the two have different causes and one
+	# blaming the other is worse than no message.  A tarx binary replaced
+	# by `exit 0` trips this one, not the count above: a dozen checks whose
+	# names mention GNU tar pass in both runs, because both sides of them
+	# did nothing.
+	if [ -n "$vacuous" ]; then
+		echo "$0: BROKEN: these claims passed against an oracle that says" >&2
+		echo "$0: nothing: $vacuous" >&2
+		echo "$0: either they never read the oracle's answer, or the thing" >&2
+		echo "$0: under test is not answering either, or the comparisons" >&2
+		echo "$0: in here are not comparing.  Nothing above is a result." >&2
 		exit 3
 	fi
 	# and the stub run has to have been a real run, not a crash: it must
