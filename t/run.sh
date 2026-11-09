@@ -593,9 +593,15 @@ out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
 for k, v in list(cases.items()) + list(extras.items()):
     open(os.path.join(out, k + '.tar'), 'wb').write(v + b'\0' * 1024)
+# The shell greps the jail for this, and had its own copy of the literal.  Two
+# copies of the string that decides whether an escape is detected is one too
+# many: if they drifted apart every refusal case would pass for ever.
+open(os.path.join(out, 'payload.txt'), 'w').write(PAYLOAD.decode().strip())
 print('\n'.join(sorted(cases)))
 PY
 EVILS=$(python3 "$TMP/mkevil.py" "$TMP/evil")
+PAYLOAD=$(cat "$TMP/evil/payload.txt" 2>/dev/null)
+[ -n "$PAYLOAD" ] || { echo "$0: mkevil.py wrote no payload string" >&2; exit 3; }
 
 # GNU tar, with -P, happily writes the two classic cases -- so we also test
 # archives produced by the oracle itself, not only our hand-rolled bytes.
@@ -626,6 +632,27 @@ eq "fifteen hostile archives, no more and no fewer" "$(printf '%s\n' $EVILS | wc
 CANARIES="/tmp/tarx-should-never-write-this /tmp/escape"
 CANARY=/tmp/tarx-should-never-write-this
 for c in $CANARIES; do rm -f "$c"; done
+
+# Checks (b) and (c) in the loop below are a comparison of two absences:
+# nothing beside dest, nothing holding the payload.  Both pass when the
+# detector is pointed at the wrong place, and nothing in here had ever shown
+# either of them finding something.  So they get a positive control: a jail
+# with a stray file beside dest and the payload inside it, which they must
+# both report.  This is httpd's defect, where asking for a header that
+# neither side had found compared nothing with nothing and passed.
+# One copy of each detector, so the control exercises the code the loop uses
+# and not a lookalike written beside it.
+escaped()  { grep -rl "$PAYLOAD" "$1" $CANARIES 2>/dev/null | tr '\n' ' '; }
+stray_in() { (cd "$1" && find . -mindepth 1 -maxdepth 1 ! -name dest); }
+
+rm -rf "$TMP/jail/control"; mkdir -p "$TMP/jail/control/dest"
+printf '%s\n' "$PAYLOAD" >"$TMP/jail/control/dest/planted"
+: >"$TMP/jail/control/stray"
+eq "the escape detector finds a payload that IS there" \
+	"$(escaped "$TMP/jail/control")" "$TMP/jail/control/dest/planted "
+eq "the stray detector finds a file beside the destination" \
+	"$(stray_in "$TMP/jail/control")" "./stray"
+rm -rf "$TMP/jail/control"
 for ev in $EVILS; do
 	jail=$TMP/jail/$ev
 	rm -rf "$jail"
@@ -645,14 +672,14 @@ for ev in $EVILS; do
 	fi
 
 	# (b) nothing appeared next to dest, i.e. nothing escaped the destination
-	stray=$(cd "$jail" && find . -mindepth 1 -maxdepth 1 ! -name dest)
+	stray=$(stray_in "$jail")
 	eq "refuse[$ev]: nothing written beside the destination" "$stray" ""
 
 	# (c) and nothing with the payload landed anywhere under the jail, or
 	# at any of the absolute paths these archives aim at. The second half
 	# is what makes this meaningful for abs_prefix and absolute, whose
 	# targets are outside $jail by construction.
-	hits=$(grep -rl PWNED "$jail" $CANARIES 2>/dev/null | tr '\n' ' ')
+	hits=$(escaped "$jail")
 	eq "refuse[$ev]: payload never written" "$hits" ""
 done
 for c in $CANARIES; do
@@ -965,7 +992,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=179
+want=181
 [ "$BIG_RAN" = 1 ] || want=$((want - 5))
 # Section 9 holds two counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The

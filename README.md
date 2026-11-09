@@ -223,7 +223,7 @@ child to be red by count (measured: 66 passed, 101 failed) and the list of
 vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
 them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 179.
+reports 0 against 181.
 
 Two more cheap guards against the harness going quiet. The total number of
 checks is asserted against a literal in `t/run.sh`, because an assertion that
@@ -288,9 +288,9 @@ vouches that the attack is genuine before we claim to have stopped it.
 
 For every case three things are asserted: tarx exited nonzero with a `REFUSING`
 message; `find jail/<case> -maxdepth 1 ! -name dest` is empty, i.e. nothing
-appeared beside the destination, and `grep -rl PWNED jail/<case>` finds
-nothing, i.e. the payload was never written anywhere. A `/tmp` canary path
-covers the absolute case from the far side. The cases are:
+appeared beside the destination, and `grep -rl` for the payload under
+`jail/<case>` finds nothing, i.e. it was never written anywhere. A `/tmp`
+canary path covers the absolute case from the far side. The cases are:
 
 ```
 dotdot  dotdot_deep  absolute  abs_prefix   (prefix field holding "/tmp")
@@ -300,6 +300,17 @@ gnu_dotdot                (...via a GNU 'L' long-name member)
 via_symlink               (the two-member symlink-parent attack)
 mixed                     (good, bad, good -- the good two must still land)
 ```
+
+The last two of those three are a comparison of two absences, and until
+recently nothing had shown either detector finding anything. Both are one
+function now, called once against a jail with a stray file beside `dest` and
+the payload planted inside it, which they must report. Pointing the payload
+grep one directory lower, or the stray `find` at `-mindepth 9`, fails that
+control and nothing else in the suite: the fifteen refusal cases stay green
+under both. The payload string also had two copies, one in `mkevil.py` and
+one in the shell that greps for it, which is one more than the number of
+places that can decide whether an escape was detected; `mkevil.py` writes it
+to a file now and the shell reads it from there.
 
 Plus: a destination that *already* contains `link -> ../outside` must not be
 written through; malformed input (truncated header, truncated mid-member,
@@ -317,7 +328,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 174 of the 179 under
+`TARX_SKIP_BIG=1`, so it runs 176 of the 181 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -426,14 +437,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 179 of the checks it has
+ok   the suite ran all 181 of the checks it has
 
-179 passed, 0 failed
+181 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 179 `ok` lines and takes
+(Elided with `...` for length. The full run prints 181 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 174 tests in a couple of seconds, and `make test-asan` runs those 174
+drops to 176 tests in a couple of seconds, and `make test-asan` runs those 176
 under `-fsanitize=address,undefined`.)
 
 ## Status
