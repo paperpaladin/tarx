@@ -55,6 +55,24 @@ same() {
 		eq "$@"
 	fi
 }
+# samedir <name> <a> <b>  -- diff -r --no-dereference, both sides proven to
+# hold something first.  `diff -r` over two EMPTY directories is clean, so
+# with build_tree's fixture replaced by an empty `mkdir -p`, all seven
+# "diff -r byte-identical" claims in here passed having compared nothing: the
+# interop claim the whole project rests on, in both directions, for every
+# format.  httpd's two-empty-files defect, seven times over.
+samedir() {
+	local n=$1 a=$2 b=$3 na nb
+	na=$(find "$a" -mindepth 1 2>/dev/null | wc -l)
+	nb=$(find "$b" -mindepth 1 2>/dev/null | wc -l)
+	if [ "$na" -eq 0 ] || [ "$nb" -eq 0 ]; then
+		no "$n (nothing compared: $na and $nb entries)"
+	elif diff -r --no-dereference "$a" "$b" >/dev/null 2>&1; then
+		ok "$n"
+	else
+		no "$n"
+	fi
+}
 # oracle <what> <cmd...>  -- run GNU tar for its effect and fail the run if it
 # did not exit 0.  Six of these calls dropped the status, so an oracle that
 # died having written nothing left the comparison under it reading two empty
@@ -131,6 +149,10 @@ open(sys.argv[1] + '/' + 'P'*150, 'w').write('paxlong\n')" "$d"
 build_tree "$TMP/tree"
 
 MEMBER_COUNT=$(cd "$TMP" && find tree | wc -l)
+# Against a literal, because build_tree runs three python3 steps and a `touch`
+# over the result, and a tree that came out short is a tree the comparisons
+# below cannot see the missing part of.  Bump it when adding a member.
+eq "the fixture tree has all 40 members" "$MEMBER_COUNT" 40
 
 # ===================================================================== #
 # 1. tarx creates -> GNU tar reads                                      #
@@ -151,7 +173,11 @@ fi
 oracle "GNU tar -tf, for the member list" \
 	bash -c "set -o pipefail; '$GNUTAR' -tf '$TMP/x.tar' | sed 's|/\$||' | sort >'$TMP/gnu.list'"
 (cd "$TMP" && find tree | sort) >"$TMP/find.list"
-assert "GNU tar sees every member tarx wrote" diff -q "$TMP/gnu.list" "$TMP/find.list"
+if [ -s "$TMP/gnu.list" ] && diff -q "$TMP/gnu.list" "$TMP/find.list" >/dev/null; then
+	ok "GNU tar sees every member tarx wrote"
+else
+	no "GNU tar sees every member tarx wrote ($(wc -l <"$TMP/gnu.list") listed, $(wc -l <"$TMP/find.list") on disk)"
+fi
 
 mkdir -p "$TMP/gx"
 "$GNUTAR" -xf "$TMP/x.tar" -C "$TMP/gx" 2>/dev/null; gnu_x_rc=$?
@@ -160,7 +186,7 @@ if [ "$gnu_x_rc" -eq 0 ] && [ -f "$TMP/gx/tree/a/f1" ]; then
 else
 	no "GNU tar -xf extracts a tarx archive and the files are there (rc=$gnu_x_rc)"
 fi
-assert "tarx->GNU: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$TMP/gx/tree"
+samedir "tarx->GNU: diff -r byte-identical" "$TMP/tree" "$TMP/gx/tree"
 eq "tarx->GNU: mode 0700 preserved" "$(stat -c %a "$TMP/gx/tree/mode700")" 700
 eq "tarx->GNU: mode 0400 preserved" "$(stat -c %a "$TMP/gx/tree/mode400")" 400
 eq "tarx->GNU: symlink target preserved" "$(readlink "$TMP/gx/tree/sym")" a/f1
@@ -189,7 +215,7 @@ for fmt in gnu oldgnu posix; do
 	eq "GNU($fmt)->tarx: list has $MEMBER_COUNT members" \
 		"$("$TARX" -tf "$arc" | wc -l)" "$MEMBER_COUNT"
 	assert "GNU($fmt)->tarx: extract succeeds" "$TARX" -xf "$arc" -C "$dst"
-	assert "GNU($fmt)->tarx: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$dst/tree"
+	samedir "GNU($fmt)->tarx: diff -r byte-identical" "$TMP/tree" "$dst/tree"
 	eq "GNU($fmt)->tarx: mode 0700 preserved" "$(stat -c %a "$dst/tree/mode700")" 700
 	eq "GNU($fmt)->tarx: symlink target preserved" "$(readlink "$dst/tree/sym")" a/f1
 	same "GNU($fmt)->tarx: hard link shares an inode" \
@@ -213,8 +239,7 @@ else
 fi
 mkdir -p "$TMP/tx_ustar"
 assert "GNU(ustar)->tarx: extract succeeds" "$TARX" -xf "$TMP/g_ustar.tar" -C "$TMP/tx_ustar"
-assert "GNU(ustar)->tarx: diff -r byte-identical" \
-	diff -r --no-dereference "$TMP/ustree" "$TMP/tx_ustar/ustree"
+samedir "GNU(ustar)->tarx: diff -r byte-identical" "$TMP/ustree" "$TMP/tx_ustar/ustree"
 
 # ===================================================================== #
 # 3. tarx -> tarx round trip                                            #
@@ -222,7 +247,7 @@ assert "GNU(ustar)->tarx: diff -r byte-identical" \
 mkdir -p "$TMP/rt"
 assert "tarx->tarx round trip extracts" \
 	bash -c "set -o pipefail; '$TARX' -cf - -C '$TMP' tree | '$TARX' -xf - -C '$TMP/rt'"
-assert "tarx->tarx: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$TMP/rt/tree"
+samedir "tarx->tarx: diff -r byte-identical" "$TMP/tree" "$TMP/rt/tree"
 eq "tarx->tarx: mode 0700 preserved" "$(stat -c %a "$TMP/rt/tree/mode700")" 700
 eq "tarx->tarx: symlink target preserved" "$(readlink "$TMP/rt/tree/sym")" a/f1
 same "tarx->tarx: hard link shares an inode" \
@@ -233,7 +258,7 @@ mkdir -p "$TMP/mid" "$TMP/rt2"
 oracle "GNU tar -xf for the triple hop" "$GNUTAR" -xf "$TMP/x.tar" -C "$TMP/mid"
 oracle "GNU tar -cf for the triple hop" "$GNUTAR" -cf "$TMP/mid.tar" -C "$TMP/mid" tree
 assert "tarx->GNU->tarx triple hop extracts" "$TARX" -xf "$TMP/mid.tar" -C "$TMP/rt2"
-assert "tarx->GNU->tarx: diff -r byte-identical" diff -r --no-dereference "$TMP/tree" "$TMP/rt2/tree"
+samedir "tarx->GNU->tarx: diff -r byte-identical" "$TMP/tree" "$TMP/rt2/tree"
 
 # A tar archive is untrusted input, so setuid/setgid bits from one must not be
 # honoured by an unprivileged extractor.  GNU tar drops them without -p; so do
@@ -940,7 +965,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=178
+want=179
 [ "$BIG_RAN" = 1 ] || want=$((want - 5))
 # Section 9 holds two counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The

@@ -53,6 +53,16 @@ that *can* be ustar-split and a 150-byte path that cannot. Then `tar -tvf` must 
 checked explicitly on top, because `diff` does not compare modes and, without
 `--no-dereference`, does not compare symlinks either.
 
+Reporting nothing is also what `diff -r` does over two empty directories, and
+that was the hole under all seven of these comparisons. Replacing
+`build_tree`'s fixture with a bare `mkdir -p` left every one of them green:
+tarx to GNU, GNU to tarx in each of the four formats, tarx to tarx, and the
+triple hop. The strongest claim in the project was true of nothing. Both
+sides are counted before being diffed now, and the fixture's member count is
+asserted against 40, since `build_tree` runs three `python3` steps and a tree
+that came out *short* rather than empty would still have diffed clean over
+what was left.
+
 GNU tar writes, tarx reads. The same tree through `--format=gnu`,
 `--format=oldgnu`, `--format=posix` and `--format=ustar`, each extracted by
 `tarx -x` and compared the same way. This is what proves tarx reads *both*
@@ -213,7 +223,7 @@ child to be red by count (measured: 66 passed, 101 failed) and the list of
 vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
 them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 178.
+reports 0 against 179.
 
 Two more cheap guards against the harness going quiet. The total number of
 checks is asserted against a literal in `t/run.sh`, because an assertion that
@@ -307,7 +317,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 173 of the 178 under
+`TARX_SKIP_BIG=1`, so it runs 174 of the 179 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -416,14 +426,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 178 of the checks it has
+ok   the suite ran all 179 of the checks it has
 
-178 passed, 0 failed
+179 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 178 `ok` lines and takes
+(Elided with `...` for length. The full run prints 179 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 173 tests in a couple of seconds, and `make test-asan` runs those 173
+drops to 174 tests in a couple of seconds, and `make test-asan` runs those 174
 under `-fsanitize=address,undefined`.)
 
 ## Status
