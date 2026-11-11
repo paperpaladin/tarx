@@ -276,6 +276,23 @@ Both were watched red. Degrading `same` back to `eq` turns up 19 vacuous
 passes by name, including all fifteen sparse allocation checks; making the
 `-tvf` check read only tar's exit status again turns up that one.
 
+### A right answer from a program that exited 1
+
+Measured, and nothing to fix. `tarx` replaced by a wrapper that runs the real
+binary, lets all of its output through, and then exits 1 turns 24 checks red,
+so no comparison in here accepts an answer while ignoring the status of the
+program that produced it. The checks that stay green under that wrapper are
+the ones for which exit 1 is the right answer: the fifteen refusals and the
+malformed-input cases, which require a nonzero status under 128.
+
+The pipelines were read rather than assumed. Three set `pipefail`, because
+the status of a pipeline is the status of its last command and `tarx -cf - |
+tar -xf -` reports tar's 0 while tarx dies. The two 9 GiB pipelines do not,
+and do not need to: they compare their stdout against the literal
+`9663676416`, so a pipeline that produced nothing cannot pass. The remaining
+pipelines end in `grep -q`, where the producer failing means the pattern is
+not found.
+
 ## Security
 
 **An extractor must never write outside its destination, and `tarx` refuses,
