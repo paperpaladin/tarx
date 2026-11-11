@@ -73,6 +73,26 @@ samedir() {
 		no "$n"
 	fi
 }
+# same_tv <name> <archive> [TZ]  -- the WHOLE `-tv` listing, byte for byte
+# against GNU tar's.  Until this existed the harness compared member SETS and
+# one `awk` column, so every other column was unchecked, and two of them were
+# wrong: user/group and size share one field whose width is a running maximum
+# starting at 19 (tarx used a constant 11, agreeing with GNU on no line at
+# all), and an empty uname field means "list the uid", which tarx printed as
+# nothing at all.
+same_tv() {
+	local n=$1 ar=$2 tz=${3:-${TZ:-}}
+	local rcg rcx
+	TZ=$tz "$GNUTAR" -tvf "$ar" >"$TMP/tv.gnu" 2>/dev/null; rcg=$?
+	TZ=$tz "$TARX"   -tvf "$ar" >"$TMP/tv.tarx" 2>/dev/null; rcx=$?
+	if [ "$rcg" -ne 0 ] || [ "$rcx" -ne 0 ] || [ ! -s "$TMP/tv.gnu" ]; then
+		no "$n (nothing compared: tar rc=$rcg, tarx rc=$rcx, $(wc -l <"$TMP/tv.gnu") lines)"
+	elif diff -q "$TMP/tv.gnu" "$TMP/tv.tarx" >/dev/null; then
+		ok "$n"
+	else
+		no "$n ($(diff "$TMP/tv.gnu" "$TMP/tv.tarx" | head -4 | tr '\n' ';'))"
+	fi
+}
 # oracle <what> <cmd...>  -- run GNU tar for its effect and fail the run if it
 # did not exit 0.  Six of these calls dropped the status, so an oracle that
 # died having written nothing left the comparison under it reading two empty
@@ -199,6 +219,13 @@ assert "tarx->GNU: NUL-containing binary identical" \
 	cmp "$TMP/tree/a/b/binary.dat" "$TMP/gx/tree/a/b/binary.dat"
 same "tarx->GNU: mtime preserved" \
 	"$(stat -c %Y "$TMP/gx/tree/a/f1")" "$(stat -c %Y "$TMP/tree/a/f1")"
+same_tv "tarx->GNU: whole -tv listing is byte-identical" "$TMP/x.tar"
+# The timestamp column is local time.  Two zones on either side of the date
+# line, where the DAY differs and not only the hour.
+same_tv "tarx->GNU: whole -tv listing agrees under TZ=Pacific/Kiritimati" \
+	"$TMP/x.tar" Pacific/Kiritimati
+same_tv "tarx->GNU: whole -tv listing agrees under TZ=Pacific/Niue" \
+	"$TMP/x.tar" Pacific/Niue
 
 # ===================================================================== #
 # 2. GNU tar creates -> tarx reads                                      #
@@ -222,6 +249,7 @@ for fmt in gnu oldgnu posix; do
 		"$(stat -c %i "$dst/tree/hard")" "$(stat -c %i "$dst/tree/a/f1")"
 	same "GNU($fmt)->tarx: mtime preserved" \
 		"$(stat -c %Y "$dst/tree/a/f1")" "$(stat -c %Y "$TMP/tree/a/f1")"
+	same_tv "GNU($fmt)->tarx: whole -tv listing is byte-identical" "$arc"
 done
 
 # Strict ustar cannot represent an unsplittable >100-byte name or a >100-byte
@@ -240,6 +268,52 @@ fi
 mkdir -p "$TMP/tx_ustar"
 assert "GNU(ustar)->tarx: extract succeeds" "$TARX" -xf "$TMP/g_ustar.tar" -C "$TMP/tx_ustar"
 samedir "GNU(ustar)->tarx: diff -r byte-identical" "$TMP/ustree" "$TMP/tx_ustar/ustree"
+same_tv "GNU(ustar)->tarx: whole -tv listing is byte-identical" "$TMP/g_ustar.tar"
+
+# Four things the fixture tree cannot hold, all of them in the listing's size
+# column: a size wide enough to widen the field, an owner long enough to
+# widen it much further (with a short member after it, because the width never
+# narrows again), an empty uname, where the uid is the only ownership
+# information in the header, and device members, where GNU tar lists
+# "major,minor" where the size would go.  tarx can create none of these, so
+# the archive is hand-written and GNU tar's listing of it is the answer.
+python3 - "$TMP/tvwide.tar" <<'TVPY'
+import sys
+
+def mem(name, typ='0', size=0, uname='x', gname='x', uid=0, gid=0,
+        major=None, minor=None):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % uid
+    h[116:124] = b'%07o\0' % gid
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:265+len(uname)] = uname.encode()
+    h[297:297+len(gname)] = gname.encode()
+    if major is not None:
+        h[329:337] = b'%07o\0' % major
+        h[337:345] = b'%07o\0' % minor
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h) + b'\0' * ((size + 511) // 512 * 512)
+
+out = (mem('small', size=7)
+       + mem('wide', size=1234567)
+       + mem('longowner', uname='u' * 30, gname='g' * 20)
+       + mem('after-the-wide-one', size=5)
+       + mem('nouname', uname='', gname='', uid=1000, gid=1000)
+       + mem('halfuname', uname='bob', gname='', uid=500, gid=500)
+       + mem('dev/sda', '4', major=8, minor=0)
+       + mem('dev/tty', '3', major=5, minor=1)
+       + mem('dev/big', '4', major=259, minor=131072))
+open(sys.argv[1], 'wb').write(out + b'\0' * 1024)
+TVPY
+same_tv "wide owners, empty unames and device nodes list exactly as GNU does" \
+	"$TMP/tvwide.tar"
 
 # ===================================================================== #
 # 3. tarx -> tarx round trip                                            #
@@ -464,19 +538,10 @@ sparse_leg() {
 		assert "sparse[$tag]: $f is byte-identical to the original" \
 			cmp "$TMP/sparse/$f" "$TMP/sp-x-$tag/$f"
 	done
-	# -t must report the apparent size, not the stored one.  Both sides are
-	# whole program runs, so both statuses are read: awk succeeds on an empty
-	# pipe, and two empty listings are not two agreeing ones.
-	local tvx tvg rcx rcg
-	tvx=$("$TARX" -tvf "$ar" 2>/dev/null); rcx=$?
-	tvg=$("$GNUTAR" -tvf "$ar" 2>/dev/null); rcg=$?
-	if [ "$rcx" -ne 0 ] || [ "$rcg" -ne 0 ]; then
-		no "sparse[$tag]: tarx -tv reports the apparent sizes (tarx rc=$rcx, tar rc=$rcg)"
-	else
-		same "sparse[$tag]: tarx -tv reports the apparent sizes" \
-			"$(printf '%s\n' "$tvx" | awk '{print $3}' | tr '\n' ' ')" \
-			"$(printf '%s\n' "$tvg" | awk '{print $3}' | tr '\n' ' ')"
-	fi
+	# -t must report the apparent size, not the stored one.  This compared
+	# the third column of the two listings; the whole line costs nothing
+	# more and covers the rest of them.
+	same_tv "sparse[$tag]: whole -tv listing is byte-identical" "$ar"
 	rm -rf "$TMP/sp-x-$tag" "$TMP/sp-g-$tag" "$ar"
 }
 
@@ -1003,7 +1068,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=181
+want=189
 [ "$BIG_RAN" = 1 ] || want=$((want - 5))
 # Section 9 holds two counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The

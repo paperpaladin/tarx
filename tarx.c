@@ -1335,14 +1335,59 @@ static void do_read(int extract)
 				un[32] = '\0';
 				memcpy(gn, h.gname, 32);
 				gn[32] = '\0';
-				printf("%s %s/%s %11llu %s %s%s%s%s\n", ms,
-				       un, gn,
-				       (unsigned long long)(sp.have ? sp.real
-							    : size), ts, name,
+				/* An empty uname field means the writer had no
+				 * name for the uid, and GNU tar then lists the
+				 * NUMBER.  tarx printed "/" and lost the only
+				 * ownership information in the header. */
+				uint64_t idn;
+				if (!un[0] && get_num(h.uid, 8, &idn) == 0)
+					snprintf(un, sizeof un, "%llu",
+						 (unsigned long long)idn);
+				if (!gn[0] && get_num(h.gid, 8, &idn) == 0)
+					snprintf(gn, sizeof gn, "%llu",
+						 (unsigned long long)idn);
+				char szb[32];
+				uint64_t maj, min;
+				/* For a device member GNU tar lists
+				 * "major,minor" where the size would be, and
+				 * the size field of such a header is 0, so
+				 * tarx listed every device node as 0 bytes
+				 * and threw the only two numbers in the
+				 * header away.  tarx cannot CREATE device
+				 * nodes, which needs root, but listing one is
+				 * ordinary reading. */
+				if ((type == T_CHR || type == T_BLK) &&
+				    get_num(h.devmajor, 8, &maj) == 0 &&
+				    get_num(h.devminor, 8, &min) == 0)
+					snprintf(szb, sizeof szb, "%llu,%llu",
+						 (unsigned long long)maj,
+						 (unsigned long long)min);
+				else
+					snprintf(szb, sizeof szb, "%llu",
+						 (unsigned long long)(sp.have
+								      ? sp.real
+								      : size));
+				/* user/group and size share one field, and its
+				 * width is a running maximum over the listing
+				 * starting at 19, not a constant: GNU tar
+				 * widens it when a long name or a big size
+				 * needs more and never narrows it again, so a
+				 * 51-byte owner on line 2 moves lines 3 and 4
+				 * and leaves line 1 where it was.  This was
+				 * %11llu, which agreed with GNU on no line at
+				 * all.  Read off tar 1.35, not from its
+				 * source, and the harness diffs whole
+				 * listings. */
+				static int ugw = 19;
+				int ugl = (int)(strlen(un) + 1 + strlen(gn));
+				int need = ugl + 1 + (int)strlen(szb);
+				if (need > ugw)
+					ugw = need;
+				printf("%s %s/%s%*s %s %s%s%s\n", ms, un, gn,
+				       ugw - ugl, szb, ts, name,
 				       type == T_SYM ? " -> " : type == T_LNK ?
 				       " link to " : "",
-				       (type == T_SYM || type == T_LNK) ? lname : "",
-				       "");
+				       (type == T_SYM || type == T_LNK) ? lname : "");
 			} else {
 				printf("%s\n", name);
 			}

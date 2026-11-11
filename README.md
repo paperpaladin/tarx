@@ -63,6 +63,20 @@ asserted against 40, since `build_tree` runs three `python3` steps and a tree
 that came out *short* rather than empty would still have diffed clean over
 what was left.
 
+The `-tv` listing is diffed whole, not sampled. That is new, and it found
+three wrong columns. GNU tar puts user/group and size in one field whose
+width is a running maximum over the listing: it starts at 19, widens when a
+long owner name or a large size needs more room, and never narrows again, so
+a 51-byte owner on line two moves lines three and four and leaves line one
+where it was. tarx used a constant 11 and therefore agreed with GNU on no
+line at all. An empty `uname` or `gname` field means the writer had no name
+for the id and GNU lists the number; tarx printed nothing, losing the only
+ownership information the header carried. And a device member lists
+`major,minor` where the size would go; tarx listed 0. Fourteen listings are
+compared byte for byte now, including two under time zones on either side of
+the date line, and a hand-written archive holding the wide, nameless and
+device cases that the fixture tree cannot.
+
 GNU tar writes, tarx reads. The same tree through `--format=gnu`,
 `--format=oldgnu`, `--format=posix` and `--format=ustar`, each extracted by
 `tarx -x` and compared the same way. This is what proves tarx reads *both*
@@ -91,13 +105,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 176 checks and prints which
+space from `stat -f` now, and the same clone runs 184 checks and prints which
 five it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 181 passed, 0 failed, in 37 seconds. The corpus is not
+`make && make test`: 189 passed, 0 failed, in 37 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -107,7 +121,7 @@ is committed.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 176 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 184 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 Sparse members. GNU tar has written four sparse encodings over the years
@@ -239,7 +253,7 @@ child to be red by count (measured: 66 passed, 101 failed) and the list of
 vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
 them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 181.
+reports 0 against 189.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -367,7 +381,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 176 of the 181 under
+`TARX_SKIP_BIG=1`, so it runs 184 of the 189 under
 `-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -476,14 +490,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 181 of the checks it has
+ok   the suite ran all 189 of the checks it has
 
-181 passed, 0 failed
+189 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 181 `ok` lines and takes
+(Elided with `...` for length. The full run prints 189 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 176 tests in a couple of seconds, and `make test-asan` runs those 176
+drops to 184 tests in a couple of seconds, and `make test-asan` runs those 184
 under `-fsanitize=address,undefined`.)
 
 ## Status

@@ -199,10 +199,27 @@ Ranked, strongest first.
       TOCTOU-racy against a concurrent writer in the destination; an
       `O_PATH` root fd and `openat` everywhere makes escape structurally
       impossible, not checked.
-- [ ] `--list-verbose` time zone and locale handling to match GNU byte for
+- [x] `--list-verbose` time zone and locale handling to match GNU byte for
       byte, then diff the two listings in the harness
       why: right now the harness compares member *sets*, not the full `-tv`
       output, so a formatting divergence would go unnoticed.
+      done: it would have, and three columns were wrong. `tarx -tvf` and
+      `tar -tvf` are now diffed whole over tarx's own archive, over each of
+      `gnu`, `oldgnu`, `posix` and `ustar`, over all five sparse encodings,
+      and over a hand-written archive holding the cases the fixture tree
+      cannot: 14 listings in all. The divergences: user/group and size share
+      one field whose width is a running maximum starting at 19 that widens
+      for a long owner or a big size and never narrows again, where tarx used
+      a constant 11 and so agreed with GNU on no line at all; an empty
+      `uname`/`gname` means "list the uid", which tarx printed as nothing,
+      losing the only ownership information in the header; and a device
+      member lists `major,minor` where the size goes, which tarx listed as 0.
+      Reverting any of the three turns the suite red, the width by all eight
+      new checks. Time zone needed no change but is now checked, in two zones
+      either side of the date line so the day differs and not only the hour.
+      Locale needed none either: GNU tar's timestamp format is fixed, and
+      `de_DE.UTF-8`, `ja_JP.UTF-8` and `tr_TR.UTF-8` all produce the same
+      bytes as `C`.
 - [ ] `-p`/`--preserve-permissions` and umask-aware extraction, so the two
       permission policies are selectable and both match GNU exactly
       why: tarx currently sits between GNU's two modes (no umask like `-xp`,
