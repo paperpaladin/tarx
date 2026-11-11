@@ -431,8 +431,69 @@ else
 		bash -c "set -o pipefail; '$TARX' -cf - -C '$TMP' big | '$TARX' -xf - -C '$TMP/bigx'"
 	eq "9G member extracts at full size" "$(stat -c %s "$TMP/bigx/big/big.bin")" "$BIGSZ"
 	assert "9G member is byte-identical" cmp "$TMP/big/big.bin" "$TMP/bigx/big/big.bin"
+	# --format=posix does not use the base-256 field at all: it writes a
+	# pax `size=` record and leaves the fixed field ZERO.  Both legs above
+	# use the default gnu format, so this path was untested, and tarx
+	# ignored the keyword: it listed the member as 0 bytes and then read
+	# its 9 GiB of data as header blocks.
+	got=$("$GNUTAR" --format=posix -cf - -C "$TMP" big | "$TARX" -tvf - | awk '/big.bin/{print $3}')
+	eq "GNU(posix)->tarx: tarx reads the pax size= record" "$got" "$BIGSZ"
 	rm -f "$TMP/bigx/big/big.bin" "$TMP/big/big.bin"
 fi
+
+# ===================================================================== #
+# 6a. the pax size= record, without 9 GiB of it                         #
+# ===================================================================== #
+# GNU tar only emits size= for a member too large for the fixed field, so a
+# small one has to be hand-written -- but GNU tar reads it, and is the oracle
+# for both the listing and the extracted bytes.  This runs whether or not
+# there is room for the 9 GiB cases, which is where the keyword was found.
+python3 - "$TMP/paxsize.tar" <<'PSPY'
+import sys
+
+def hdr(name, typ='0', size=0):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+body = b'twelve bytes'
+# The length prefix counts itself, so it is a fixpoint, not a constant.
+base = len('size=%d\n' % len(body)) + 1
+n = base
+while True:
+    m = base + len(str(n))
+    if m == n:
+        break
+    n = m
+recs = b'%d size=%d\n' % (n, len(body))
+assert len(recs) == n, recs
+# The fixed size field says 0; only the pax record says 12.  A reader that
+# ignores the record extracts an empty file and then takes `body` for a
+# header.  A second member follows so that mis-parse has somewhere to go.
+out = (hdr('PaxHeaders/x', 'x', len(recs)) + recs + b'\0' * (512 - len(recs))
+       + hdr('sized', '0', 0) + body + b'\0' * (512 - len(body))
+       + hdr('after', '0', 0))
+open(sys.argv[1], 'wb').write(out + b'\0' * 1024)
+PSPY
+same_tv "pax size= overrides the fixed field in the listing" "$TMP/paxsize.tar"
+rm -rf "$TMP/ps-x" "$TMP/ps-g"; mkdir -p "$TMP/ps-x" "$TMP/ps-g"
+assert "pax size=: tarx extracts it" "$TARX" -xf "$TMP/paxsize.tar" -C "$TMP/ps-x"
+oracle "GNU tar -xf, the reference extraction of the pax size= archive" \
+	"$GNUTAR" -xf "$TMP/paxsize.tar" -C "$TMP/ps-g"
+samedir "pax size=: extracted tree matches GNU's" "$TMP/ps-g" "$TMP/ps-x"
+rm -rf "$TMP/ps-x" "$TMP/ps-g" "$TMP/paxsize.tar"
 
 # ===================================================================== #
 # 6b. GNU sparse members, all four encodings GNU tar can still write    #
@@ -1068,8 +1129,8 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=189
-[ "$BIG_RAN" = 1 ] || want=$((want - 5))
+want=193
+[ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds two counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
 # child run that reaches it is always red for other reasons, so the arithmetic

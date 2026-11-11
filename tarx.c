@@ -943,8 +943,9 @@ static void sp_from_list(struct smap *m, const char *v)
 
 /* Parse "<len> <key>=<value>\n" records.  `len` includes itself, so a record
  * can claim a length that runs off the end of the buffer -- check every step. */
+/* osize is the pax `size=` override, -1 when the record is absent. */
 static void parse_pax(const char *buf, size_t n, char **path, char **link,
-		      struct smap *sp)
+		      struct smap *sp, int64_t *osize)
 {
 	size_t i = 0;
 	uint64_t pend_off = 0;
@@ -979,6 +980,22 @@ static void parse_pax(const char *buf, size_t n, char **path, char **link,
 		} else if (KEY("linkpath")) {
 			free(*link);
 			*link = val;
+		} else if (KEY("size")) {
+			/* Not optional, and not only for the absurdly large.
+			 * `tar --format=posix` writes size= for any member
+			 * over 8 GiB and leaves the fixed field ZERO, so
+			 * ignoring this keyword does not round the size, it
+			 * reads a 9 GiB file as an empty one and then parses
+			 * its data as headers.  The fixed-field path is
+			 * base-256, which is what `--format=gnu` uses and
+			 * what the 9 GiB leg of the suite was testing. */
+			errno = 0;
+			char *endp;
+			unsigned long long u = strtoull(val, &endp, 10);
+			if (errno || endp == val || *endp)
+				die("bad pax size= record");
+			*osize = (int64_t)u;
+			free(val);
 		} else if (KEY("GNU.sparse.name")) {
 			/* 0.1 and 1.0 hide the member under
 			 * ./GNUSparseFile.<pid>/ and put the real name here. */
@@ -1011,11 +1028,12 @@ static void parse_pax(const char *buf, size_t n, char **path, char **link,
 			free(val);
 		} else {
 			/* shortcut: pax keywords other than path, linkpath and
-			 * the GNU.sparse.* family are ignored (size, mtime,
-			 * uid, atime, SCHILY.*, LIBARCHIVE.*).  Ceiling: a
-			 * >8EiB member, or one whose mtime does not fit the
-			 * fixed field, is read wrong.  Upgrade path: a keyword
-			 * table feeding the same override struct. */
+			 * size and the GNU.sparse.* family are ignored
+			 * (mtime, uid, gid, uname, gname, atime, SCHILY.*,
+			 * LIBARCHIVE.*).  Ceiling: a member whose mtime, uid
+			 * or owner name does not fit its fixed field is read
+			 * with the wrong one, silently.  Upgrade path: a
+			 * keyword table feeding the same overrides. */
 			free(val);
 		}
 #undef KEY
@@ -1196,6 +1214,7 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 static void do_read(int extract)
 {
 	char *ov_path = NULL, *ov_link = NULL;
+	int64_t ov_size = -1;
 	struct smap sp = { NULL, 0, 0, 0, 0, 0 };
 	int saw_any = 0;
 
@@ -1256,6 +1275,14 @@ static void do_read(int extract)
 		if (type == '\0')
 			type = T_REG;	/* ancient tars left it NUL */
 
+		/* The pax record wins over the fixed field, as it does for
+		 * path and linkpath.  Applied here, before the sparse header
+		 * and the name are read, so everything downstream sees one
+		 * size. */
+		if (ov_size >= 0 && type != T_PAX && type != T_PAXG &&
+		    type != T_GNU_LONGNAME && type != T_GNU_LONGLINK)
+			size = (uint64_t)ov_size;
+
 		/* The old GNU sparse member is a regular file whose map hides
 		 * in the prefix area; its continuation blocks must be consumed
 		 * here, before anything else touches the stream. */
@@ -1268,7 +1295,8 @@ static void do_read(int extract)
 			size_t n;
 			char *d = read_data(size, &n);
 			if (type == T_PAX)
-				parse_pax(d, n, &ov_path, &ov_link, &sp);
+				parse_pax(d, n, &ov_path, &ov_link, &sp,
+					  &ov_size);
 			free(d);
 			continue;
 		}
@@ -1487,6 +1515,7 @@ static void do_read(int extract)
 		free(ov_path);
 		free(ov_link);
 		ov_path = ov_link = NULL;
+		ov_size = -1;
 		sp_reset(&sp);
 	}
 	free(ov_path);

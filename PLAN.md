@@ -185,6 +185,24 @@ Ranked, strongest first.
       `gname=` keywords on read, via a keyword table
       why: GNU `--format=posix` emits these for values the fixed fields cannot
       hold, and we currently ignore them and use the (wrong) fallback field.
+      landed: `size=` alone, because it is not a rounding error. GNU
+      `--format=posix` writes `size=` for any member over 8 GiB and leaves
+      the fixed field ZERO, so ignoring the keyword read a 9 GiB file as an
+      empty one and then parsed its data as header blocks. Nothing caught it
+      because both 9 GiB legs of the suite use the default `gnu` format,
+      which puts the size in the base-256 field. Four checks now: GNU's own
+      posix archive of the 9 GiB member read through a pipe, and a
+      hand-written small archive whose fixed field says 0 and whose record
+      says 12, listed and extracted against GNU tar, since GNU will not emit
+      `size=` for a small member and the case has to be built by hand. The
+      stream desynchronisation is what the second one pins: a third member
+      follows the mis-sized one, so a reader that ignores the record has
+      somewhere wrong to go.
+      remains: `mtime=`, `uid=`, `gid=`, `uname=`, `gname=`, and the keyword
+      table itself. None of them loses data the way `size=` did, and each
+      needs a fixture GNU tar will actually emit the record for: an mtime
+      with a fraction or outside the fixed field's range, a uid over 2097151,
+      an owner name over 32 bytes.
 - [ ] xattrs and ACLs: `SCHILY.xattr.*` records on read and write
       why: restoring a tree with capabilities or SELinux labels silently
       loses them today, the dangerous kind of data loss.
