@@ -111,7 +111,7 @@ six it left out and why.
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 193 passed, 0 failed, in 37 seconds. The corpus is not
+`make && make test`: 193 passed, 0 failed, in 36 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -281,9 +281,11 @@ checks is asserted against a literal in `t/run.sh`, because an assertion that
 stops running is not a failure, it is an absence, and a shorter all-green run
 reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
-red instead of making the loop go round fewer times. Both were watched: a
-deleted `eq` reports 172 against 173, and removing `symdeep` reports 14
-archives and three missing checks.
+red instead of making the loop go round fewer times. Both were watched, and
+re-watched at the current count rather than left at the one they were written
+against: deleting one `eq` reports 186 against 187, and removing `symdeep`
+from the table reports 14 archives and 184 checks against 187, since that
+case carries three of them.
 
 That count had an arithmetic bug for as long as it existed. It subtracts the
 checks the recursion guard skips, and it subtracted two where three were
