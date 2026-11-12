@@ -6,7 +6,9 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$HERE")
-TARX=$ROOT/tarx
+# Overridable for the same reason GNUTAR is: section 9 runs this file against
+# a tarx that does nothing, to find out which checks a mute subject satisfies.
+TARX=${TARX:-$ROOT/tarx}
 GNUTAR=${GNUTAR:-tar}
 
 # Scratch carries the pid, and is removed on the way out. It was $HERE/tmp,
@@ -1140,6 +1142,34 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 		no "the silent-oracle run was a real run, not a crash ($(wc -l <"$TMP/stub.passed") passed, $(wc -l <"$TMP/oracle.claims") oracle claims)"
 	fi
 
+	# The other half: the suite against a mute TARX.  The paragraph above
+	# predicted what that does -- "a dozen checks whose names mention GNU
+	# tar" -- without ever running it.  Run, it passes 70, which is what
+	# the subject standing in for its own oracle would look like if the
+	# suite had any of that in it.  It does not: all 70 are an absence or
+	# an exit status, and each sits beside a sibling that goes red.  The
+	# 30 refusal checks for "nothing beside the destination" and "payload
+	# never written" are two absences by construction, which is why they
+	# have a positive control; the four "exits cleanly, no signal" are
+	# satisfied by every exit status under 128, which is why they now have
+	# GNU tar's verdict beside them.
+	#
+	# A ceiling rather than a list, printed beside itself: a new check
+	# that a do-nothing tarx satisfies pushes it up, and nothing else in
+	# here can see that.  Bump it only after reading what was added.
+	printf '#!/bin/sh\nexit 0\n' >"$TMP/stub/tarx"
+	chmod +x "$TMP/stub/tarx"
+	TARX_SELFTEST=1 TARX_SKIP_BIG=1 TARX="$TMP/stub/tarx" \
+		"$HERE/run.sh" >"$TMP/mutex.out" 2>&1
+	mx_pass=$(sed -n 's/^\([0-9]*\) passed, [0-9]* failed$/\1/p' "$TMP/mutex.out")
+	mx_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/mutex.out")
+	if [ "${mx_fail:-0}" -ge 100 ] && [ -n "$mx_pass" ] &&
+	   [ "$mx_pass" -le 70 ]; then
+		ok "a tarx that does nothing satisfies no more of this suite than it did"
+	else
+		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 70; ${mx_fail:-no} failed, floor 100)"
+	fi
+
 	# With no oracle at all the answer is a refusal, not a wall of red.
 	noor=$(TARX_SELFTEST=1 GNUTAR="$TMP/stub/absent-tar" "$HERE/run.sh" 2>&1)
 	noor_rc=$?
@@ -1160,14 +1190,14 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=197
+want=198
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
-# Section 9 holds two counted checks and the rest of its verdict is a direct
+# Section 9 holds three counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
 # child run that reaches it is always red for other reasons, so the arithmetic
 # was never seen to be wrong; `TARX_SELFTEST=1 t/run.sh` against the real GNU
 # tar is the only green path through here and it reported "got 171 want 172".
-[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 2))
+[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 3))
 eq "the suite ran all $want of the checks it has" "$((pass + fail + 1))" "$want"
 
 echo
