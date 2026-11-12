@@ -549,13 +549,18 @@ What does not work, honestly:
 * No xattrs, ACLs, SELinux labels or capabilities. Silently dropped.
 * No ownership restore. We never `chown`, so everything lands owned by the
   extracting user. uid/gid/uname/gname *are* stored and shown by `-tv`.
-* No device nodes created on extract (listed, then skipped, `mknod` needs
-  root).
-* Pax keywords other than `path`, `linkpath` and the `GNU.sparse.*` family
-  are ignored, including
-  `size`, `mtime`, `uid` and `gname`. For `--format=posix` archives whose values
-  do fit the fixed fields this is harmless. For the rare ones where they do not,
-  tarx uses the fallback field and gets it wrong.
+* No device nodes created on extract. They are listed, with the
+  `major,minor` pair GNU tar shows in place of a size, and then skipped:
+  `mknod` needs root.
+* Pax keywords other than `path`, `linkpath`, `size` and the `GNU.sparse.*`
+  family are ignored: `mtime`, `atime`, `ctime`, `uid`, `gid`, `uname`,
+  `gname`, `SCHILY.*` and `LIBARCHIVE.*`. For `--format=posix` archives whose
+  values do fit the fixed fields this is harmless, and GNU tar only writes
+  the record when they do not, so the loss is confined to a member with an
+  mtime outside the fixed field or with a fraction, a uid over 2097151, or an
+  owner name over 32 bytes. `size` used to be in this list and was the one
+  that lost data rather than detail, since the fixed field is zero when the
+  record is present.
 * Permission-bit policy diverges from GNU tar in one direction. Like plain
   `tar -x`, tarx drops setuid/setgid/sticky bits unless it is running as root
   (the archive still *stores* them, so `tar -xp` recovers them). Unlike plain
