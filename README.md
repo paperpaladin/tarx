@@ -105,13 +105,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 187 checks and prints which
+space from `stat -f` now, and the same clone runs 191 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 193 passed, 0 failed, in 36 seconds. The corpus is not
+`make && make test`: 197 passed, 0 failed, in 36 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -121,7 +121,7 @@ is committed.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 187 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 191 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -165,7 +165,7 @@ own, because whether a gap becomes a hole is the filesystem's decision; an
 extractor that produced a dense file of the right bytes would still be
 correct, and would still pass.
 
-What the interop test caught. Six real things, all of them invisible to
+What the interop test caught. Seven real things, all of them invisible to
 a tarx-only round trip:
 
 1. tarx was honouring setuid/setgid/sticky bits from an untrusted archive.
@@ -245,6 +245,22 @@ a tarx-only round trip:
    the ustar leg of the suite runs against a fixture with those two members
    removed, and says why.
 
+7. Two verdicts on truncated archives, found by asking what the four
+   malformed cases were actually checking. They required a clean exit under
+   128 and nothing else, which every verdict satisfies, so neither direction
+   of a wrong answer could show up in them. With GNU tar's accept-or-reject
+   added, tarx read a zero-byte file as an empty archive and exited 0 where
+   GNU tar says `This does not look like a tar archive` and exits 2; and tarx
+   died with `truncated header` on a short final block where GNU tar treats
+   it as the end of the archive, lists the complete members and exits 0.
+   GNU tar's rule turns out to be the `saw_any` distinction tarx already
+   had: a partial block at offset 0 is not a tar archive, a partial block
+   after a member it has already listed is the end of one. A truncated
+   member's *data* is still fatal in both. Both are pinned by comparing the
+   member lists as well as the verdicts, because comparing verdicts alone
+   was itself vacuous for one case and the mute-oracle run said so: a stub
+   that exits 0 accepts a truncated archive exactly as GNU tar does.
+
 ### The suite runs against a mute oracle, on purpose
 
 `t/run.sh` re-runs the whole suite in a child process with `GNUTAR` pointed at
@@ -264,11 +280,11 @@ itself. Three one-line edits to `t/run.sh` each left the suite claiming a
 full pass before the gate existed: `no()` not incrementing `fail`, the final
 `[ "$fail" -eq 0 ]` replaced by `true`, and `eq()` always taking the true
 branch. All three leave the child green as well, so the gate requires the
-child to be red by count (measured: 66 passed, 101 failed) and the list of
+child to be red by count (measured: 70 passed, 115 failed) and the list of
 vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
 them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 193.
+reports 0 against 197.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -283,8 +299,8 @@ reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
 red instead of making the loop go round fewer times. Both were watched, and
 re-watched at the current count rather than left at the one they were written
-against: deleting one `eq` reports 186 against 187, and removing `symdeep`
-from the table reports 14 archives and 184 checks against 187, since that
+against: deleting one `eq` reports 190 against 191, and removing `symdeep`
+from the table reports 14 archives and 188 checks against 191, since that
 case carries three of them.
 
 That count had an arithmetic bug for as long as it existed. It subtracts the
@@ -384,7 +400,9 @@ to a file now and the shell reads it from there.
 
 Plus: a destination that *already* contains `link -> ../outside` must not be
 written through; malformed input (truncated header, truncated mid-member,
-4 KiB of `/dev/urandom`, empty file) must exit cleanly and never on a signal;
+4 KiB of `/dev/urandom`, empty file) must exit cleanly, never on a signal,
+and reach GNU tar's accept-or-reject verdict, listing what GNU tar lists
+when both accept;
 three hand-written sparse archives whose maps lie (a continuation chain that
 stops at EOF, a map claiming more data than the member stores, and one extent
 running past the declared size) must be refused with nothing written past the
@@ -398,8 +416,8 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 187 of the 193 under
-`-fsanitize=address,undefined`. The five it drops are the 9 GiB cases.
+`TARX_SKIP_BIG=1`, so it runs 191 of the 197 under
+`-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
 ninety lines below by the same README's own figure, which was also stale.) Valgrind is clean on
@@ -495,9 +513,13 @@ ok   mixed archive: safe member after the bad one extracted
 ok   pre-existing symlink in dest is not written through
 ok   pre-existing symlink case still refuses loudly
 ok   malformed[trunc_hdr]: exits cleanly (rc=2), no signal
-ok   malformed[trunc_mid]: exits cleanly (rc=2), no signal
+ok   malformed[trunc_hdr]: reaches GNU tar's verdict and lists what it lists
+ok   malformed[trunc_mid]: exits cleanly (rc=0), no signal
+ok   malformed[trunc_mid]: reaches GNU tar's verdict and lists what it lists
 ok   malformed[random]: exits cleanly (rc=2), no signal
-ok   malformed[zero]: exits cleanly (rc=0), no signal
+ok   malformed[random]: reaches GNU tar's verdict and lists what it lists
+ok   malformed[zero]: exits cleanly (rc=2), no signal
+ok   malformed[zero]: reaches GNU tar's verdict and lists what it lists
 ok   malformed[sp_trunc]: refused cleanly (rc=2), no signal
 ok   malformed[sp_overclaim]: refused cleanly (rc=2), no signal
 ok   malformed[sp_short]: refused cleanly (rc=2), no signal
@@ -507,14 +529,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 193 of the checks it has
+ok   the suite ran all 197 of the checks it has
 
-193 passed, 0 failed
+197 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 193 `ok` lines and takes
+(Elided with `...` for length. The full run prints 197 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 187 tests in a couple of seconds, and `make test-asan` runs those 187
+drops to 191 tests in a couple of seconds, and `make test-asan` runs those 191
 under `-fsanitize=address,undefined`.)
 
 ## Status

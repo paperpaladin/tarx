@@ -837,15 +837,46 @@ head -c 300 "$TMP/x.tar" >"$TMP/trunc_hdr.tar"
 head -c 2000 "$TMP/x.tar" >"$TMP/trunc_mid.tar"
 head -c 4096 /dev/urandom >"$TMP/random.tar"
 : >"$TMP/zero.tar"
+# "Nothing died on a signal" forbids a crash and requires no answer, so these
+# four had never been asked whether the answer was right.  It is the same
+# shape as a check asserting only that an exit status stayed under some
+# ceiling: every verdict satisfies it.  GNU tar's accept-or-reject is the
+# answer, as it already is for the 1000 mutants below, and it immediately
+# caught tarx exiting 0 on a ZERO-BYTE file, which GNU tar refuses with "this
+# does not look like a tar archive".
 for bad in trunc_hdr trunc_mid random zero; do
-	"$TARX" -tf "$TMP/$bad.tar" >/dev/null 2>&1
+	"$TARX" -tf "$TMP/$bad.tar" >"$TMP/mal.tarx" 2>/dev/null
 	rc=$?
 	if [ "$rc" -lt 128 ]; then
 		ok "malformed[$bad]: exits cleanly (rc=$rc), no signal"
 	else
 		no "malformed[$bad]: died with signal (rc=$rc)"
 	fi
+	"$GNUTAR" -tf "$TMP/$bad.tar" >"$TMP/mal.gnu" 2>/dev/null
+	grc=$?
+	# Accept-or-reject, not the status itself: GNU tar exits 2 where tarx
+	# exits 1 for some inputs and both are refusals.  And when both accept,
+	# the members they list, because the first version of this compared the
+	# verdicts alone and the mute-oracle run below caught it: a stub that
+	# exits 0 "accepts" trunc_mid exactly as GNU tar does.
+	[ "$rc" -eq 0 ]; xok=$?
+	[ "$grc" -eq 0 ]; gok=$?
+	agreed=no
+	if [ "$rc" -lt 128 ] && [ "$xok" -eq "$gok" ]; then
+		if [ "$rc" -ne 0 ]; then
+			agreed=yes
+		elif [ -s "$TMP/mal.gnu" ] &&
+		     diff -q "$TMP/mal.gnu" "$TMP/mal.tarx" >/dev/null; then
+			agreed=yes
+		fi
+	fi
+	if [ "$agreed" = yes ]; then
+		ok "malformed[$bad]: reaches GNU tar's verdict and lists what it lists"
+	else
+		no "malformed[$bad]: reaches GNU tar's verdict and lists what it lists (tarx rc=$rc $(wc -l <"$TMP/mal.tarx") lines, GNU tar rc=$grc $(wc -l <"$TMP/mal.gnu") lines)"
+	fi
 done
+rm -f "$TMP/mal.tarx" "$TMP/mal.gnu"
 
 # A sparse map is as attacker-controlled as a path is, and the byte-flip
 # fuzzer below will essentially never produce an 'S' typeflag by chance, so
@@ -1075,7 +1106,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# reported by a direct exit rather than a no(), because a failure
 	# counter that has been deleted cannot report itself, and a comparator
 	# that always agrees cannot report that it does.
-	# Measured on the clean tree: the child reports 66 passed, 101 failed.
+	# Measured on the clean tree: the child reports 70 passed, 115 failed.
 	stub_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/stub.out")
 	sed -n 's/^ok   //p' "$TMP/stub.out" | sort >"$TMP/stub.passed"
 	sort -u "$TMP/passed.list" | grep -E 'GNU|oracle sanity|sparse\[' \
@@ -1129,7 +1160,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=193
+want=197
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds two counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The

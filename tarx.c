@@ -1222,12 +1222,31 @@ static void do_read(int extract)
 		struct tarhdr h;
 		size_t got = xread(afd, &h, BLK);
 		if (got == 0) {
-			if (saw_any)
-				warn_("archive ended without the two zero blocks");
+			/* No bytes at all: an empty file is not an archive,
+			 * it has not even the two zero blocks.  tarx used to
+			 * exit 0 on one, where GNU tar says "this does not
+			 * look like a tar archive" and exits 2.  The malformed
+			 * cases in the harness only required that nothing died
+			 * on a signal, so nothing compared the verdict. */
+			if (!saw_any)
+				die("empty archive -- not a tar archive");
+			warn_("archive ended without the two zero blocks");
 			break;
 		}
-		if (got != BLK)
-			die("truncated header (%zu bytes)", got);
+		if (got != BLK) {
+			/* A partial block where a header belongs.  GNU tar
+			 * reads one at offset 0 as "this does not look like a
+			 * tar archive" and exits 2, and one after a member it
+			 * has already listed as the end of the archive, exit
+			 * 0, with no message.  tarx died either way, so it
+			 * refused four truncated archives GNU tar lists
+			 * without complaint.  A truncated member's DATA is
+			 * still fatal in both, which is the case below. */
+			if (!saw_any)
+				die("truncated header (%zu bytes)", got);
+			warn_("archive ended in a partial block, stopping");
+			break;
+		}
 
 		int allzero = 1;
 		for (size_t i = 0; i < BLK; i++)
