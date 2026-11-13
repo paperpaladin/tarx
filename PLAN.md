@@ -198,11 +198,25 @@ Ranked, strongest first.
       stream desynchronisation is what the second one pins: a third member
       follows the mis-sized one, so a reader that ignores the record has
       somewhere wrong to go.
-      remains: `mtime=`, `uid=`, `gid=`, `uname=`, `gname=`, and the keyword
-      table itself. None of them loses data the way `size=` did, and each
-      needs a fixture GNU tar will actually emit the record for: an mtime
-      with a fraction or outside the fixed field's range, a uid over 2097151,
-      an owner name over 32 bytes.
+      landed: `mtime=` too, and it loses data exactly the way `size=` did.
+      The fixed field is 11 octal digits with no sign, so `--format=posix`
+      writes `mtime=` and zeroes the field for anything after 2242 or before
+      1970, and tarx read 4505-02-05 and 1969-12-20 as 1970-01-01, in the
+      listing and in what extraction set on disk. Seven checks: the fixture
+      is measured to be outside the field's range first (a filesystem may
+      clamp a far-future mtime, and a value back inside the range means GNU
+      tar emits no record and the comparison proves nothing), the archive is
+      read block by block to confirm the records are there with the fields
+      zeroed, then the whole listing against GNU's and both extracted mtimes
+      against GNU's own extraction. A malformed record is a refusal: GNU tar
+      exits 2 and still lists the member from the fixed field, so tarx warns,
+      exits 1 and lists the same bytes rather than dying. The fraction is
+      still dropped (a non-goal) but not untested: rejecting it instead of
+      truncating turns six of the pax legs red.
+      remains: `uid=`, `gid=`, `uname=`, `gname=`, and the keyword
+      table itself. None of those loses data the way `size=` and `mtime=`
+      did, and each needs a fixture GNU tar will actually emit the record
+      for: a uid over 2097151, an owner name over 32 bytes.
 - [ ] xattrs and ACLs: `SCHILY.xattr.*` records on read and write
       why: restoring a tree with capabilities or SELinux labels silently
       loses them today, the dangerous kind of data loss.

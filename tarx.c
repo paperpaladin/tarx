@@ -941,11 +941,37 @@ static void sp_from_list(struct smap *m, const char *v)
 	}
 }
 
+/* What the pax records of one member override.  A keyword that did not arrive
+ * leaves its field NULL, -1 or its have_ flag clear, and the fixed header
+ * field is used instead.  mtime needs a flag rather than a sentinel because a
+ * negative mtime is a real value GNU tar writes for a pre-epoch file. */
+struct pax {
+	char *path;		/* path= */
+	char *link;		/* linkpath= */
+	int64_t size;		/* size=, -1 when absent */
+	int64_t mtime;		/* mtime= */
+	int have_mtime;
+};
+
+/* A pax numeric value is a decimal string, optionally with a fraction for the
+ * time keywords.  GNU tar reports a malformed or out-of-range one and then
+ * uses the fixed field (measured: it exits 2 and still lists the member), so
+ * this returns -1 and the caller does the same rather than dying. */
+static int pax_int(const char *v, int64_t *out, int frac_ok)
+{
+	errno = 0;
+	char *e;
+	long long n = strtoll(v, &e, 10);
+	if (errno || e == v || (*e && !(frac_ok && *e == '.')))
+		return -1;
+	*out = (int64_t)n;
+	return 0;
+}
+
 /* Parse "<len> <key>=<value>\n" records.  `len` includes itself, so a record
  * can claim a length that runs off the end of the buffer -- check every step. */
-/* osize is the pax `size=` override, -1 when the record is absent. */
-static void parse_pax(const char *buf, size_t n, char **path, char **link,
-		      struct smap *sp, int64_t *osize)
+static void parse_pax(const char *buf, size_t n, struct pax *px,
+		      struct smap *sp)
 {
 	size_t i = 0;
 	uint64_t pend_off = 0;
@@ -975,11 +1001,11 @@ static void parse_pax(const char *buf, size_t n, char **path, char **link,
 		const char *k = buf + i;
 #define KEY(lit) (klen == sizeof(lit) - 1 && !memcmp(k, lit, sizeof(lit) - 1))
 		if (KEY("path")) {
-			free(*path);
-			*path = val;
+			free(px->path);
+			px->path = val;
 		} else if (KEY("linkpath")) {
-			free(*link);
-			*link = val;
+			free(px->link);
+			px->link = val;
 		} else if (KEY("size")) {
 			/* Not optional, and not only for the absurdly large.
 			 * `tar --format=posix` writes size= for any member
@@ -994,13 +1020,31 @@ static void parse_pax(const char *buf, size_t n, char **path, char **link,
 			unsigned long long u = strtoull(val, &endp, 10);
 			if (errno || endp == val || *endp)
 				die("bad pax size= record");
-			*osize = (int64_t)u;
+			px->size = (int64_t)u;
+			free(val);
+		} else if (KEY("mtime")) {
+			/* Same shape as size=, and the same reason it is not
+			 * optional: `--format=posix` writes mtime= and leaves
+			 * the fixed field ZERO for a time the field cannot
+			 * hold, so ignoring the record does not lose the
+			 * fraction, it reads 4505-02-05 and 1969-12-20 as
+			 * 1970-01-01.  The fraction itself is dropped, which
+			 * is a documented non-goal, and that is a real loss
+			 * of precision rather than of the value. */
+			int64_t t;
+			if (pax_int(val, &t, 1) < 0) {
+				warn_("malformed pax mtime record: %s", val);
+				failures++;
+			} else {
+				px->mtime = t;
+				px->have_mtime = 1;
+			}
 			free(val);
 		} else if (KEY("GNU.sparse.name")) {
 			/* 0.1 and 1.0 hide the member under
 			 * ./GNUSparseFile.<pid>/ and put the real name here. */
-			free(*path);
-			*path = val;
+			free(px->path);
+			px->path = val;
 		} else if (KEY("GNU.sparse.size") || KEY("GNU.sparse.realsize")) {
 			sp->have = 1;
 			sp->real = strtoull(val, NULL, 10);
@@ -1027,13 +1071,12 @@ static void parse_pax(const char *buf, size_t n, char **path, char **link,
 			sp_from_list(sp, val);
 			free(val);
 		} else {
-			/* shortcut: pax keywords other than path, linkpath and
-			 * size and the GNU.sparse.* family are ignored
-			 * (mtime, uid, gid, uname, gname, atime, SCHILY.*,
-			 * LIBARCHIVE.*).  Ceiling: a member whose mtime, uid
-			 * or owner name does not fit its fixed field is read
-			 * with the wrong one, silently.  Upgrade path: a
-			 * keyword table feeding the same overrides. */
+			/* shortcut: pax keywords other than path, linkpath,
+			 * size, mtime and the GNU.sparse.* family are ignored
+			 * (uid, gid, uname, gname, atime, SCHILY.*,
+			 * LIBARCHIVE.*).  Ceiling: a member whose uid or
+			 * owner name does not fit its fixed field is read
+			 * with the wrong one, silently. */
 			free(val);
 		}
 #undef KEY
@@ -1213,8 +1256,7 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 
 static void do_read(int extract)
 {
-	char *ov_path = NULL, *ov_link = NULL;
-	int64_t ov_size = -1;
+	struct pax px = { NULL, NULL, -1, 0, 0 };
 	struct smap sp = { NULL, 0, 0, 0, 0, 0 };
 	int saw_any = 0;
 
@@ -1294,13 +1336,18 @@ static void do_read(int extract)
 		if (type == '\0')
 			type = T_REG;	/* ancient tars left it NUL */
 
-		/* The pax record wins over the fixed field, as it does for
+		/* The pax records win over the fixed fields, as they do for
 		 * path and linkpath.  Applied here, before the sparse header
 		 * and the name are read, so everything downstream sees one
-		 * size. */
-		if (ov_size >= 0 && type != T_PAX && type != T_PAXG &&
-		    type != T_GNU_LONGNAME && type != T_GNU_LONGLINK)
-			size = (uint64_t)ov_size;
+		 * size.  Not on the header carrying the records, which has a
+		 * size of its own. */
+		if (type != T_PAX && type != T_PAXG &&
+		    type != T_GNU_LONGNAME && type != T_GNU_LONGLINK) {
+			if (px.size >= 0)
+				size = (uint64_t)px.size;
+			if (px.have_mtime)
+				mtime = (uint64_t)px.mtime;
+		}
 
 		/* The old GNU sparse member is a regular file whose map hides
 		 * in the prefix area; its continuation blocks must be consumed
@@ -1314,8 +1361,7 @@ static void do_read(int extract)
 			size_t n;
 			char *d = read_data(size, &n);
 			if (type == T_PAX)
-				parse_pax(d, n, &ov_path, &ov_link, &sp,
-					  &ov_size);
+				parse_pax(d, n, &px, &sp);
 			free(d);
 			continue;
 		}
@@ -1323,7 +1369,7 @@ static void do_read(int extract)
 			size_t n;
 			char *d = read_data(size, &n);
 			d[n] = '\0';
-			char **slot = type == T_GNU_LONGNAME ? &ov_path : &ov_link;
+			char **slot = type == T_GNU_LONGNAME ? &px.path : &px.link;
 			free(*slot);
 			*slot = xstrdup(d);	/* stored NUL-terminated */
 			free(d);
@@ -1334,8 +1380,8 @@ static void do_read(int extract)
 		 * fields; otherwise join prefix and name with a '/'. */
 		char namebuf[256 + 2];
 		const char *name;
-		if (ov_path) {
-			name = ov_path;
+		if (px.path) {
+			name = px.path;
 		} else {
 			char nm[101], pf[156];
 			memcpy(nm, h.name, 100);
@@ -1350,7 +1396,7 @@ static void do_read(int extract)
 			name = namebuf;
 		}
 		char lnkbuf[101];
-		const char *lname = ov_link;
+		const char *lname = px.link;
 		if (!lname) {
 			memcpy(lnkbuf, h.linkname, 100);
 			lnkbuf[100] = '\0';
@@ -1531,14 +1577,15 @@ static void do_read(int extract)
 
  next:
 		free(clean);
-		free(ov_path);
-		free(ov_link);
-		ov_path = ov_link = NULL;
-		ov_size = -1;
+		free(px.path);
+		free(px.link);
+		px.path = px.link = NULL;
+		px.size = -1;
+		px.have_mtime = 0;
 		sp_reset(&sp);
 	}
-	free(ov_path);
-	free(ov_link);
+	free(px.path);
+	free(px.link);
 	sp_reset(&sp);
 	if (extract)
 		flush_defers();
