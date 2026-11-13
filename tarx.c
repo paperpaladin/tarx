@@ -951,6 +951,7 @@ struct pax {
 	int64_t size;		/* size=, -1 when absent */
 	int64_t mtime;		/* mtime= */
 	int have_mtime;
+	int64_t uid, gid;	/* uid=, gid=, -1 when absent */
 };
 
 /* A pax numeric value is a decimal string, optionally with a fraction for the
@@ -1040,6 +1041,28 @@ static void parse_pax(const char *buf, size_t n, struct pax *px,
 				px->have_mtime = 1;
 			}
 			free(val);
+		} else if (KEY("uid") || KEY("gid")) {
+			/* `--format=posix` writes these and zeroes the fixed
+			 * field for an id over 2097151, the most 7 octal
+			 * digits hold.  They reach the listing only through
+			 * an empty uname/gname, which is also how GNU tar
+			 * uses them, and nowhere else: tarx never chowns.
+			 * GNU tar's accepted range is 0..4294967295, its own
+			 * uid_t, and it reports anything outside that and
+			 * falls back to the fixed field (measured, including
+			 * the negative case). */
+			int64_t id;
+			if (pax_int(val, &id, 0) < 0 || id < 0 ||
+			    id > 4294967295LL) {
+				warn_("pax %.*s record out of range: %s",
+				      (int)klen, k, val);
+				failures++;
+			} else if (KEY("uid")) {
+				px->uid = id;
+			} else {
+				px->gid = id;
+			}
+			free(val);
 		} else if (KEY("GNU.sparse.name")) {
 			/* 0.1 and 1.0 hide the member under
 			 * ./GNUSparseFile.<pid>/ and put the real name here. */
@@ -1072,11 +1095,11 @@ static void parse_pax(const char *buf, size_t n, struct pax *px,
 			free(val);
 		} else {
 			/* shortcut: pax keywords other than path, linkpath,
-			 * size, mtime and the GNU.sparse.* family are ignored
-			 * (uid, gid, uname, gname, atime, SCHILY.*,
-			 * LIBARCHIVE.*).  Ceiling: a member whose uid or
-			 * owner name does not fit its fixed field is read
-			 * with the wrong one, silently. */
+			 * size, mtime, uid, gid and the GNU.sparse.* family
+			 * are ignored (uname, gname, atime, SCHILY.*,
+			 * LIBARCHIVE.*).  Ceiling: a member whose owner NAME
+			 * does not fit its 32-byte field is listed with the
+			 * truncated one. */
 			free(val);
 		}
 #undef KEY
@@ -1256,7 +1279,7 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 
 static void do_read(int extract)
 {
-	struct pax px = { NULL, NULL, -1, 0, 0 };
+	struct pax px = { NULL, NULL, -1, 0, 0, -1, -1 };
 	struct smap sp = { NULL, 0, 0, 0, 0, 0 };
 	int saw_any = 0;
 
@@ -1433,10 +1456,16 @@ static void do_read(int extract)
 				 * NUMBER.  tarx printed "/" and lost the only
 				 * ownership information in the header. */
 				uint64_t idn;
-				if (!un[0] && get_num(h.uid, 8, &idn) == 0)
+				if (!un[0] && px.uid >= 0)
+					snprintf(un, sizeof un, "%lld",
+						 (long long)px.uid);
+				else if (!un[0] && get_num(h.uid, 8, &idn) == 0)
 					snprintf(un, sizeof un, "%llu",
 						 (unsigned long long)idn);
-				if (!gn[0] && get_num(h.gid, 8, &idn) == 0)
+				if (!gn[0] && px.gid >= 0)
+					snprintf(gn, sizeof gn, "%lld",
+						 (long long)px.gid);
+				else if (!gn[0] && get_num(h.gid, 8, &idn) == 0)
 					snprintf(gn, sizeof gn, "%llu",
 						 (unsigned long long)idn);
 				char szb[32];
@@ -1582,6 +1611,7 @@ static void do_read(int extract)
 		px.path = px.link = NULL;
 		px.size = -1;
 		px.have_mtime = 0;
+		px.uid = px.gid = -1;
 		sp_reset(&sp);
 	}
 	free(px.path);

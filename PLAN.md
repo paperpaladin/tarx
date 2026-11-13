@@ -213,10 +213,22 @@ Ranked, strongest first.
       exits 1 and lists the same bytes rather than dying. The fraction is
       still dropped (a non-goal) but not untested: rejecting it instead of
       truncating turns six of the pax legs red.
-      remains: `uid=`, `gid=`, `uname=`, `gname=`, and the keyword
-      table itself. None of those loses data the way `size=` and `mtime=`
-      did, and each needs a fixture GNU tar will actually emit the record
-      for: a uid over 2097151, an owner name over 32 bytes.
+      landed: `uid=` and `gid=` as well. The fixed fields are 7 octal
+      digits, so they stop at 2097151, and above that `--format=posix`
+      zeroes them and leaves `uname`/`gname` empty too, which is the case
+      where GNU tar lists the NUMBER: the record is then the only ownership
+      information in the archive and tarx listed 0/0 against GNU tar's
+      3000000/4000000. They reach only the listing, since tarx never chowns.
+      GNU tar's range is 0..4294967295 and anything outside it is reported
+      with the fixed field used instead, measured including the negative
+      case. Six bad-record checks, one archive each: three bad records in
+      one archive let a mutant survive, because two of them still warned so
+      the status was still nonzero and the third member listed the same
+      value either way.
+      remains: `uname=`, `gname=` and the keyword table itself. Neither
+      loses data the way `size=` and `mtime=` did; the fixture is an owner
+      name over 32 bytes, which GNU tar truncates in the fixed field and
+      writes in full in the record.
 - [ ] xattrs and ACLs: `SCHILY.xattr.*` records on read and write
       why: restoring a tree with capabilities or SELinux labels silently
       loses them today, the dangerous kind of data loss.

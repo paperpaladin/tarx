@@ -497,6 +497,25 @@ oracle "GNU tar -xf, the reference extraction of the pax size= archive" \
 samedir "pax size=: extracted tree matches GNU's" "$TMP/ps-g" "$TMP/ps-x"
 rm -rf "$TMP/ps-x" "$TMP/ps-g" "$TMP/paxsize.tar"
 
+# bad_pax <tag> <archive>  -- a pax record GNU tar refuses.  It reports, exits
+# 2 and still lists the member from the fixed field, so the verdict AND the
+# listing are both the answer.  One archive per case: three bad records in one
+# archive let a mutant through, because two of the three still warned and the
+# third's member listed the same either way, so the per-archive verdict and
+# the per-archive diff both agreed while one case had stopped working.
+bad_pax() {
+	local tag=$1 ar=$2 g x
+	"$GNUTAR" -tvf "$ar" >"$TMP/bp.gnu" 2>/dev/null; g=$?
+	"$TARX" -tvf "$ar" >"$TMP/bp.tarx" 2>/dev/null; x=$?
+	if [ "$g" -ne 0 ] && [ "$x" -ne 0 ] && [ -s "$TMP/bp.gnu" ] &&
+	   diff -q "$TMP/bp.gnu" "$TMP/bp.tarx" >/dev/null; then
+		ok "bad pax record[$tag]: both refuse it and list the fixed field"
+	else
+		no "bad pax record[$tag]: both refuse it and list the fixed field (GNU tar rc=$g $(wc -l <"$TMP/bp.gnu") lines, tarx rc=$x $(wc -l <"$TMP/bp.tarx") lines)"
+	fi
+	rm -f "$TMP/bp.gnu" "$TMP/bp.tarx"
+}
+
 # ===================================================================== #
 # 6c. the pax mtime= record                                             #
 # ===================================================================== #
@@ -561,13 +580,11 @@ PMPY
 	fi
 fi
 
-# A malformed record.  GNU tar prints "Malformed extended header: invalid
-# mtime=..." , exits 2 and still lists the member from the fixed field;
-# out of range gets its own message and the same treatment.  So a bad record
-# is a refusal, not a reason to die before saying anything, and the listing
-# has to be GNU's.  tarx warns and exits 1, which is the same verdict.
-python3 - "$TMP/pm-bad.tar" <<'PMBAD'
+# Malformed records, one archive each: "notanumber", and a value past
+# int64, which GNU tar reports as out of range.
+python3 - "$TMP" <<'PMBAD'
 import sys
+tmp = sys.argv[1]
 
 def hdr(name, typ='0', size=0, mtime=1700000000):
     h = bytearray(512)
@@ -596,23 +613,117 @@ def rec(k, v):
         n = m
     return b'%d %s=%s\n' % (n, k.encode(), v.encode())
 
-out = b''
-for name, val in (('junk', 'notanumber'), ('toobig', '9' * 21)):
+for tag, val in (('mtime-junk', 'notanumber'), ('mtime-range', '9' * 21)):
     r = rec('mtime', val)
-    out += (hdr('PaxHeaders/x', 'x', len(r)) + r + b'\0' * (512 - len(r))
-            + hdr(name, '0', 0))
-open(sys.argv[1], 'wb').write(out + b'\0' * 1024)
+    out = (hdr('PaxHeaders/x', 'x', len(r)) + r + b'\0' * (512 - len(r))
+           + hdr(tag, '0', 0))
+    open('%s/bad-%s.tar' % (tmp, tag), 'wb').write(out + b'\0' * 1024)
 PMBAD
-"$GNUTAR" -tvf "$TMP/pm-bad.tar" >"$TMP/pmbad.gnu" 2>/dev/null; pmb_g=$?
-"$TARX" -tvf "$TMP/pm-bad.tar" >"$TMP/pmbad.tarx" 2>/dev/null; pmb_x=$?
-if [ "$pmb_g" -ne 0 ] && [ "$pmb_x" -ne 0 ] && [ -s "$TMP/pmbad.gnu" ] &&
-   diff -q "$TMP/pmbad.gnu" "$TMP/pmbad.tarx" >/dev/null; then
-	ok "a malformed pax mtime record: GNU tar and tarx both refuse and list the same"
-else
-	no "a malformed pax mtime record: GNU tar and tarx both refuse and list the same (GNU tar rc=$pmb_g $(wc -l <"$TMP/pmbad.gnu") lines, tarx rc=$pmb_x $(wc -l <"$TMP/pmbad.tarx") lines)"
+for tag in mtime-junk mtime-range; do
+	bad_pax "$tag" "$TMP/bad-$tag.tar"
+	rm -f "$TMP/bad-$tag.tar"
+done
+rm -rf "$TMP/pm" "$TMP/pm-x" "$TMP/pm-g" "$TMP/pm.tar"
+
+# ===================================================================== #
+# 6d. the pax uid= and gid= records                                     #
+# ===================================================================== #
+# The fixed uid/gid fields are 7 octal digits, so they stop at 2097151.
+# Above that `--format=posix` writes uid=/gid= records and zeroes the fields,
+# and since no such user exists it leaves uname/gname empty too -- which is
+# the case where GNU tar lists the NUMBER, so the record is the only
+# ownership information in the archive and tarx listed 0/0.
+mkdir -p "$TMP/pi" && echo owned >"$TMP/pi/f"
+if oracle "GNU tar --format=posix with an owner over 2097151" \
+	"$GNUTAR" --format=posix --owner=3000000 --group=4000000 \
+	-cf "$TMP/pi.tar" -C "$TMP/pi" f
+then
+	python3 - "$TMP/pi.tar" <<'PIPY' && ok "GNU tar wrote uid=/gid= records and zeroed the fixed fields" || no "GNU tar wrote uid=/gid= records and zeroed the fixed fields"
+import sys
+d = open(sys.argv[1], 'rb').read()
+recs, off = {}, 0
+while off + 512 <= len(d) and d[off:off+512] != b'\0' * 512:
+    h = d[off:off+512]
+    size = int(h[124:136].rstrip(b'\0 ') or b'0', 8)
+    if chr(h[156]) == 'x':
+        for r in d[off+512:off+512+size].split(b'\n'):
+            for key in (b'uid', b'gid'):
+                if b' ' + key + b'=' in r:
+                    recs[key] = r.split(b'=', 1)[1].decode()
+    else:
+        assert h[108:115] == b'0' * 7, 'uid field is not zero: %r' % h[108:116]
+        assert h[116:123] == b'0' * 7, 'gid field is not zero: %r' % h[116:124]
+        assert h[265] == 0 and h[297] == 0, 'uname/gname is not empty'
+    off += 512 + (size + 511) // 512 * 512
+assert recs == {b'uid': '3000000', b'gid': '4000000'}, recs
+PIPY
+	same_tv "pax uid=/gid=: whole -tv listing is byte-identical" "$TMP/pi.tar"
 fi
-rm -rf "$TMP/pm" "$TMP/pm-x" "$TMP/pm-g" "$TMP/pm.tar" "$TMP/pm-bad.tar" \
-	"$TMP/pmbad.gnu" "$TMP/pmbad.tarx"
+# An id record is nothing to extraction: tarx never chowns, which is a stated
+# non-goal, so the listing is the whole of what these keywords reach.
+
+# Hand-written cases GNU tar will not write.  A uname that IS set alongside
+# a uid record, where the name wins and the record is invisible; and records
+# GNU tar refuses, negative, over its own 0..4294967295, and not a number.
+python3 - "$TMP/pi-name.tar" "$TMP" <<'PIBAD'
+import sys
+
+def hdr(name, typ='0', size=0, uid=0, gid=0, uname=b'', gname=b''):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % uid
+    h[116:124] = b'%07o\0' % gid
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:265+len(uname)] = uname
+    h[297:297+len(gname)] = gname
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+def rec(k, v):
+    base = len(k) + len(v) + 3
+    n = base
+    while True:
+        m = base + len(str(n))
+        if m == n:
+            break
+        n = m
+    return b'%d %s=%s\n' % (n, k.encode(), v.encode())
+
+def pax(records, member):
+    recs = b''.join(rec(k, v) for k, v in records)
+    return (hdr('PaxHeaders/x', 'x', len(recs)) + recs
+            + b'\0' * (-len(recs) % 512) + member)
+
+open(sys.argv[1], 'wb').write(
+    pax([('uid', '3000000'), ('gid', '4000000')],
+        hdr('named', '0', 0, uid=7, gid=9, uname=b'bob', gname=b'crew'))
+    + b'\0' * 1024)
+# One archive per case: three bad records in one archive let a mutant
+# through, because two of the three still warned and the third's member
+# listed the same value either way.
+# uid-range is past GNU tar's own 0..4294967295 and still inside int64, so
+# it is the only one of these that the upper bound catches: a value of
+# twenty nines overflows strtoll and is refused one step earlier.
+for tag, k, v in (('uid-negative', 'uid', '-5'),
+                  ('uid-range', 'uid', '5000000000'),
+                  ('uid-int64', 'uid', '9' * 20),
+                  ('gid-junk', 'gid', 'abc')):
+    open('%s/bad-%s.tar' % (sys.argv[2], tag), 'wb').write(
+        pax([(k, v)], hdr(tag, '0', 0, uid=7, gid=9)) + b'\0' * 1024)
+PIBAD
+same_tv "a uid= record beside a uname: the name wins, as GNU tar lists it" \
+	"$TMP/pi-name.tar"
+for tag in uid-negative uid-range uid-int64 gid-junk; do
+	bad_pax "$tag" "$TMP/bad-$tag.tar"
+	rm -f "$TMP/bad-$tag.tar"
+done
+rm -rf "$TMP/pi" "$TMP/pi.tar" "$TMP/pi-name.tar"
 
 # ===================================================================== #
 # 6b. GNU sparse members, all four encodings GNU tar can still write    #
@@ -1262,7 +1373,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# The other half: the suite against a mute TARX.  The paragraph above
 	# predicted what that does -- "a dozen checks whose names mention GNU
 	# tar" -- without ever running it.  Run, it passed 70 of the 198 then
-	# and 73 of the 205 now, which is what the subject standing in for its
+	# and 74 of the 209 now, which is what the subject standing in for its
 	# own oracle would look like if the suite had any of that in it.  It
 	# does not: every one is an absence, an exit status, or a claim about
 	# GNU tar and the fixtures that does not involve tarx at all, and each
@@ -1283,10 +1394,10 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	mx_pass=$(sed -n 's/^\([0-9]*\) passed, [0-9]* failed$/\1/p' "$TMP/mutex.out")
 	mx_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/mutex.out")
 	if [ "${mx_fail:-0}" -ge 100 ] && [ -n "$mx_pass" ] &&
-	   [ "$mx_pass" -le 73 ]; then
+	   [ "$mx_pass" -le 74 ]; then
 		ok "a tarx that does nothing satisfies no more of this suite than it did"
 	else
-		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 73; ${mx_fail:-no} failed, floor 100)"
+		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 74; ${mx_fail:-no} failed, floor 100)"
 	fi
 
 	# With no oracle at all the answer is a refusal, not a wall of red.
@@ -1309,7 +1420,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=205
+want=213
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds three counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
