@@ -726,6 +726,98 @@ done
 rm -rf "$TMP/pi" "$TMP/pi.tar" "$TMP/pi-name.tar"
 
 # ===================================================================== #
+# 6e. the pax uname= and gname= records                                 #
+# ===================================================================== #
+# The fixed uname/gname fields are 32 bytes.  GNU tar truncates a longer
+# owner name to fit (31 bytes and a NUL) and writes the whole of it in a
+# record, and it lists the record, so tarx listed 31 bytes of a 40-byte
+# owner.  The record is the only place the full name exists in the archive.
+mkdir -p "$TMP/pn" && echo owned >"$TMP/pn/f"
+pn_u=$(python3 -c 'print("u" * 40)')
+pn_g=$(python3 -c 'print("g" * 36)')
+if oracle "GNU tar --format=posix with an owner name over 32 bytes" \
+	"$GNUTAR" --format=posix --owner="$pn_u:1234" --group="$pn_g:5678" \
+	-cf "$TMP/pn.tar" -C "$TMP/pn" f
+then
+	python3 - "$TMP/pn.tar" "$pn_u" "$pn_g" <<'PNPY' && ok "GNU tar wrote uname=/gname= records and truncated the fixed fields" || no "GNU tar wrote uname=/gname= records and truncated the fixed fields"
+import sys
+d, un, gn = open(sys.argv[1], 'rb').read(), sys.argv[2], sys.argv[3]
+recs, off = {}, 0
+while off + 512 <= len(d) and d[off:off+512] != b'\0' * 512:
+    h = d[off:off+512]
+    size = int(h[124:136].rstrip(b'\0 ') or b'0', 8)
+    if chr(h[156]) == 'x':
+        for r in d[off+512:off+512+size].split(b'\n'):
+            for key in (b'uname', b'gname'):
+                if b' ' + key + b'=' in r:
+                    recs[key] = r.split(b'=', 1)[1].decode()
+    else:
+        # 31 bytes and a NUL, which is the whole point: the field cannot
+        # hold the name and what is in it is not the name.
+        assert h[265:297] == un[:31].encode() + b'\0', repr(h[265:297])
+        assert h[297:329] == gn[:31].encode() + b'\0', repr(h[297:329])
+    off += 512 + (size + 511) // 512 * 512
+assert recs == {b'uname': un, b'gname': gn}, recs
+PNPY
+	same_tv "pax uname=/gname=: whole -tv listing is byte-identical" "$TMP/pn.tar"
+fi
+
+# Two hand-written cases.  An EMPTY uname record beside a fixed field that IS
+# set: GNU tar ignores the field and lists the uid, so an empty record is "no
+# name" rather than the empty string, and tarx printed nothing at all for the
+# owner.  And a record beside an empty field, where the name has to win over
+# the uid that an empty field would otherwise list.
+python3 - "$TMP" <<'PNHAND'
+import sys
+tmp = sys.argv[1]
+
+def hdr(name, typ='0', size=0, uid=0, gid=0, uname=b'', gname=b''):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % uid
+    h[116:124] = b'%07o\0' % gid
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:265+len(uname)] = uname
+    h[297:297+len(gname)] = gname
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+def rec(k, v):
+    base = len(k) + len(v) + 3
+    n = base
+    while True:
+        m = base + len(str(n))
+        if m == n:
+            break
+        n = m
+    return b'%d %s=%s\n' % (n, k.encode(), v.encode())
+
+def pax(records, member):
+    recs = b''.join(rec(k, v) for k, v in records)
+    return (hdr('PaxHeaders/x', 'x', len(recs)) + recs
+            + b'\0' * (-len(recs) % 512) + member)
+
+open(tmp + '/pn-empty.tar', 'wb').write(
+    pax([('uname', ''), ('gname', '')],
+        hdr('emptyrec', '0', 0, uid=500, gid=600,
+            uname=b'bob', gname=b'crew')) + b'\0' * 1024)
+open(tmp + '/pn-overid.tar', 'wb').write(
+    pax([('uid', '3000000'), ('uname', 'alice')],
+        hdr('overid', '0', 0)) + b'\0' * 1024)
+PNHAND
+same_tv "an empty pax uname record is no name: GNU tar lists the uid" \
+	"$TMP/pn-empty.tar"
+same_tv "a pax uname record beats the uid an empty field would list" \
+	"$TMP/pn-overid.tar"
+rm -rf "$TMP/pn" "$TMP/pn.tar" "$TMP/pn-empty.tar" "$TMP/pn-overid.tar"
+
+# ===================================================================== #
 # 6b. GNU sparse members, all four encodings GNU tar can still write    #
 # ===================================================================== #
 # The whole point of a sparse file is where the holes are, so the fixture has
@@ -1373,7 +1465,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# The other half: the suite against a mute TARX.  The paragraph above
 	# predicted what that does -- "a dozen checks whose names mention GNU
 	# tar" -- without ever running it.  Run, it passed 70 of the 198 then
-	# and 74 of the 209 now, which is what the subject standing in for its
+	# and 75 of the 217 now, which is what the subject standing in for its
 	# own oracle would look like if the suite had any of that in it.  It
 	# does not: every one is an absence, an exit status, or a claim about
 	# GNU tar and the fixtures that does not involve tarx at all, and each
@@ -1394,10 +1486,10 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	mx_pass=$(sed -n 's/^\([0-9]*\) passed, [0-9]* failed$/\1/p' "$TMP/mutex.out")
 	mx_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/mutex.out")
 	if [ "${mx_fail:-0}" -ge 100 ] && [ -n "$mx_pass" ] &&
-	   [ "$mx_pass" -le 74 ]; then
+	   [ "$mx_pass" -le 75 ]; then
 		ok "a tarx that does nothing satisfies no more of this suite than it did"
 	else
-		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 74; ${mx_fail:-no} failed, floor 100)"
+		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 75; ${mx_fail:-no} failed, floor 100)"
 	fi
 
 	# With no oracle at all the answer is a refusal, not a wall of red.
@@ -1420,7 +1512,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=213
+want=217
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds three counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The

@@ -952,6 +952,7 @@ struct pax {
 	int64_t mtime;		/* mtime= */
 	int have_mtime;
 	int64_t uid, gid;	/* uid=, gid=, -1 when absent */
+	char *uname, *gname;	/* uname=, gname= */
 };
 
 /* A pax numeric value is a decimal string, optionally with a fraction for the
@@ -1041,6 +1042,16 @@ static void parse_pax(const char *buf, size_t n, struct pax *px,
 				px->have_mtime = 1;
 			}
 			free(val);
+		} else if (KEY("uname") || KEY("gname")) {
+			/* The fixed field is 32 bytes and GNU tar truncates
+			 * an owner name to fit it, then writes the whole name
+			 * in a record.  It lists the record's name, so a
+			 * 40-byte owner was listed as 31 bytes.  The record
+			 * wins even over an empty fixed field, where the uid
+			 * would otherwise be listed. */
+			char **slot = KEY("uname") ? &px->uname : &px->gname;
+			free(*slot);
+			*slot = val;
 		} else if (KEY("uid") || KEY("gid")) {
 			/* `--format=posix` writes these and zeroes the fixed
 			 * field for an id over 2097151, the most 7 octal
@@ -1094,12 +1105,13 @@ static void parse_pax(const char *buf, size_t n, struct pax *px,
 			sp_from_list(sp, val);
 			free(val);
 		} else {
-			/* shortcut: pax keywords other than path, linkpath,
-			 * size, mtime, uid, gid and the GNU.sparse.* family
-			 * are ignored (uname, gname, atime, SCHILY.*,
-			 * LIBARCHIVE.*).  Ceiling: a member whose owner NAME
-			 * does not fit its 32-byte field is listed with the
-			 * truncated one. */
+			/* shortcut: atime, ctime, charset, comment, SCHILY.*
+			 * and LIBARCHIVE.* are ignored, as is any unknown
+			 * keyword, which is what pax says to do with one.
+			 * Ceiling: no xattrs or ACLs, which arrive as
+			 * SCHILY.xattr.* and are an item in PLAN.md; atime
+			 * and ctime are not restored, which GNU tar does not
+			 * do either without --atime-preserve. */
 			free(val);
 		}
 #undef KEY
@@ -1279,7 +1291,7 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 
 static void do_read(int extract)
 {
-	struct pax px = { NULL, NULL, -1, 0, 0, -1, -1 };
+	struct pax px = { NULL, NULL, -1, 0, 0, -1, -1, NULL, NULL };
 	struct smap sp = { NULL, 0, 0, 0, 0, 0 };
 	int saw_any = 0;
 
@@ -1451,23 +1463,37 @@ static void do_read(int extract)
 				un[32] = '\0';
 				memcpy(gn, h.gname, 32);
 				gn[32] = '\0';
-				/* An empty uname field means the writer had no
-				 * name for the uid, and GNU tar then lists the
-				 * NUMBER.  tarx printed "/" and lost the only
-				 * ownership information in the header. */
+				/* A pax owner name has no 32-byte limit, so
+				 * these are pointers rather than copies, and
+				 * the record wins over the field. */
+				const char *unp = px.uname ? px.uname : un;
+				const char *gnp = px.gname ? px.gname : gn;
+				/* An empty name, in the field OR in the
+				 * record, means the writer had no name for the
+				 * id and GNU tar lists the NUMBER: for a
+				 * member whose fixed field says "bob" and
+				 * whose record says "uname=" it lists 500,
+				 * measured.  tarx printed "/" and lost the
+				 * only ownership information in the header. */
 				uint64_t idn;
-				if (!un[0] && px.uid >= 0)
-					snprintf(un, sizeof un, "%lld",
-						 (long long)px.uid);
-				else if (!un[0] && get_num(h.uid, 8, &idn) == 0)
-					snprintf(un, sizeof un, "%llu",
-						 (unsigned long long)idn);
-				if (!gn[0] && px.gid >= 0)
-					snprintf(gn, sizeof gn, "%lld",
-						 (long long)px.gid);
-				else if (!gn[0] && get_num(h.gid, 8, &idn) == 0)
-					snprintf(gn, sizeof gn, "%llu",
-						 (unsigned long long)idn);
+				if (!unp[0]) {
+					if (px.uid >= 0)
+						snprintf(un, sizeof un, "%lld",
+							 (long long)px.uid);
+					else if (get_num(h.uid, 8, &idn) == 0)
+						snprintf(un, sizeof un, "%llu",
+							 (unsigned long long)idn);
+					unp = un;
+				}
+				if (!gnp[0]) {
+					if (px.gid >= 0)
+						snprintf(gn, sizeof gn, "%lld",
+							 (long long)px.gid);
+					else if (get_num(h.gid, 8, &idn) == 0)
+						snprintf(gn, sizeof gn, "%llu",
+							 (unsigned long long)idn);
+					gnp = gn;
+				}
 				char szb[32];
 				uint64_t maj, min;
 				/* For a device member GNU tar lists
@@ -1501,11 +1527,11 @@ static void do_read(int extract)
 				 * source, and the harness diffs whole
 				 * listings. */
 				static int ugw = 19;
-				int ugl = (int)(strlen(un) + 1 + strlen(gn));
+				int ugl = (int)(strlen(unp) + 1 + strlen(gnp));
 				int need = ugl + 1 + (int)strlen(szb);
 				if (need > ugw)
 					ugw = need;
-				printf("%s %s/%s%*s %s %s%s%s\n", ms, un, gn,
+				printf("%s %s/%s%*s %s %s%s%s\n", ms, unp, gnp,
 				       ugw - ugl, szb, ts, name,
 				       type == T_SYM ? " -> " : type == T_LNK ?
 				       " link to " : "",
@@ -1608,7 +1634,9 @@ static void do_read(int extract)
 		free(clean);
 		free(px.path);
 		free(px.link);
-		px.path = px.link = NULL;
+		free(px.uname);
+		free(px.gname);
+		px.path = px.link = px.uname = px.gname = NULL;
 		px.size = -1;
 		px.have_mtime = 0;
 		px.uid = px.gid = -1;
@@ -1616,6 +1644,8 @@ static void do_read(int extract)
 	}
 	free(px.path);
 	free(px.link);
+	free(px.uname);
+	free(px.gname);
 	sp_reset(&sp);
 	if (extract)
 		flush_defers();

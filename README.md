@@ -105,13 +105,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 207 checks and prints which
+space from `stat -f` now, and the same clone runs 211 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 213 passed, 0 failed, in 50 seconds. The corpus is not
+`make && make test`: 217 passed, 0 failed, in 50 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -121,7 +121,7 @@ is committed.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 207 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 211 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -129,8 +129,9 @@ all: for a member over 8 GiB it writes a `size=` record and leaves the fixed
 field zero. tarx ignored every pax keyword but `path`, `linkpath` and the
 `GNU.sparse.*` family, so it listed a 9 GiB posix member as 0 bytes and then
 read its data as header blocks. Both 9 GiB legs of the suite used the default
-`gnu` format, which is why nothing saw it. `size=` is read now; `uname=` and
-`gname=` are still ignored and PLAN.md says what they need. The case is checked twice, once against GNU's
+`gnu` format, which is why nothing saw it. `size=` is read now, and so are
+`mtime=`, `uid=`, `gid=`, `uname=` and `gname=`, each with its own
+divergence recorded below. The case is checked twice, once against GNU's
 own posix archive of the 9 GiB member through a pipe, and once against a
 hand-written archive whose fixed field says 0 and whose record says 12, with
 a third member after it so a reader that ignores the record has somewhere
@@ -181,6 +182,21 @@ third member listed the same value either way, so the diff agreed too. One
 question per archive kills it. `5000000000` is in there because it is the
 only form the upper bound catches on its own, twenty nines being refused one
 step earlier when `strtoll` overflows.
+
+The pax `uname=` and `gname=` records. The fixed fields are 32 bytes; GNU
+tar truncates a longer owner name to 31 bytes and a NUL and writes the whole
+name in a record, then lists the record. tarx listed 31 bytes of a 40-byte
+owner. The archive is read back to confirm the fixed field holds the
+truncated name and the record holds the full one, so the record really is the
+only place the name exists.
+
+Two edge cases came out of probing GNU tar rather than out of reading pax. An
+EMPTY `uname=` record beside a fixed field that IS set: GNU tar ignores the
+field and lists the uid, so an empty record means "no name" and not "the
+empty string", and tarx printed nothing at all where the owner goes. And a
+record beside an empty field, where the name has to win over the uid the
+empty field would otherwise produce. Reverting the record-wins rule turns
+three listings red, and removing the empty-name fallback turns seven.
 
 Sparse members. GNU tar has written four sparse encodings over the years
 and the installed 1.35 can still produce all four, so the suite drives all
@@ -323,11 +339,11 @@ itself. Three one-line edits to `t/run.sh` each left the suite claiming a
 full pass before the gate existed: `no()` not incrementing `fail`, the final
 `[ "$fail" -eq 0 ]` replaced by `true`, and `eq()` always taking the true
 branch. All three leave the child green as well, so the gate requires the
-child to be red by count (measured: 71 passed, 129 failed) and the list of
+child to be red by count (measured: 71 passed, 133 failed) and the list of
 vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
 them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 213.
+reports 0 against 217.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -339,7 +355,7 @@ neither side of them does anything.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 74 of the 213 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 75 of the 217 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -364,8 +380,8 @@ reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
 red instead of making the loop go round fewer times. Both were watched, and
 re-watched at the current count rather than left at the one they were written
-against: deleting one `eq` reports 206 against 207, and removing `symdeep`
-from the table reports 14 archives and 204 checks against 207, since that
+against: deleting one `eq` reports 210 against 211, and removing `symdeep`
+from the table reports 14 archives and 208 checks against 211, since that
 case carries three of them.
 
 That count had an arithmetic bug for as long as it existed. It subtracts the
@@ -481,7 +497,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 207 of the 213 under
+`TARX_SKIP_BIG=1`, so it runs 211 of the 217 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -594,14 +610,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 213 of the checks it has
+ok   the suite ran all 217 of the checks it has
 
-213 passed, 0 failed
+217 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 213 `ok` lines and takes
+(Elided with `...` for length. The full run prints 217 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 207 tests in a couple of seconds, and `make test-asan` runs those 207
+drops to 211 tests in a couple of seconds, and `make test-asan` runs those 211
 under `-fsanitize=address,undefined`.)
 
 ## Status

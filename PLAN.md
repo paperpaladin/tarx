@@ -181,7 +181,7 @@ Ranked, strongest first.
       target, with a seed corpus of the archives the test suite already builds
       why: 1000 scripted byte flips is a smoke test; coverage-guided fuzzing
       is what actually finds the parser bug we have not thought of.
-- [ ] pax `size=`, `mtime=` (with fraction), `uid=`, `gid=`, `uname=`,
+- [x] pax `size=`, `mtime=` (with fraction), `uid=`, `gid=`, `uname=`,
       `gname=` keywords on read, via a keyword table
       why: GNU `--format=posix` emits these for values the fixed fields cannot
       hold, and we currently ignore them and use the (wrong) fallback field.
@@ -225,10 +225,25 @@ Ranked, strongest first.
       one archive let a mutant survive, because two of them still warned so
       the status was still nonzero and the third member listed the same
       value either way.
-      remains: `uname=`, `gname=` and the keyword table itself. Neither
-      loses data the way `size=` and `mtime=` did; the fixture is an owner
-      name over 32 bytes, which GNU tar truncates in the fixed field and
-      writes in full in the record.
+      landed: `uname=` and `gname=` finish it. The fixed fields are 32
+      bytes, GNU tar truncates a longer name to 31 and a NUL, writes the
+      whole of it in a record and lists the record, so tarx listed 31 bytes
+      of a 40-byte owner. Two edge cases came out of probing GNU tar rather
+      than out of reading pax: an EMPTY `uname=` record means "no name" and
+      not "the empty string", so GNU tar ignores the fixed field and lists
+      the uid; and a record beside an empty field has to win over the uid
+      that field would otherwise produce. Reverting the record-wins rule
+      turns three listings red and removing the empty-name fallback turns
+      seven.
+      the table: there is a dispatch chain and not a {name, type, slot}
+      table, deliberately. The nine keywords land in four different kinds
+      of destination (two strings taken by ownership, two more, a size, a
+      signed time, two range-checked ids) and three of them need their own
+      validation, so a table plus a loop over it is more code than the
+      branches it would replace, and the house rule is no abstraction
+      before the second use case. 23 checks across the six keywords is
+      what the item was for, 22 of them on a machine with no room for the
+      9 GiB member.
 - [ ] xattrs and ACLs: `SCHILY.xattr.*` records on read and write
       why: restoring a tree with capabilities or SELinux labels silently
       loses them today, the dangerous kind of data loss.
