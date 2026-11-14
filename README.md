@@ -105,13 +105,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 211 checks and prints which
+space from `stat -f` now, and the same clone runs 212 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 217 passed, 0 failed, in 50 seconds. The corpus is not
+`make && make test`: 218 passed, 0 failed, in 53 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -121,7 +121,7 @@ is committed.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 211 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 212 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -343,7 +343,7 @@ child to be red by count (measured: 71 passed, 133 failed) and the list of
 vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
 them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 217.
+reports 0 against 218.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -351,11 +351,26 @@ replaced by `exit 0` trips it rather than the count, since thirteen checks
 whose names mention GNU tar pass in both the real run and the mute one when
 neither side of them does anything.
 
+### And with the 9 GiB cases skipped
+
+The suite runs itself a third time with `TARX_SKIP_BIG=1`, and this one has
+to come out GREEN. That is what separates a skip from a failure, and the
+skipped path had never been checked by anything that runs here: the count
+assertion subtracts 6 when the 9 GiB block is left out, and the only runs
+that exercise that subtraction are `make test-asan` and a clone on a
+filesystem with under 10 GiB free. This file had the same arithmetic wrong
+once already, for section 9's own checks, and nobody saw it because every run
+that reaches the bottom of a self-test is red for other reasons.
+
+A check added inside the big block without bumping the 6 turns it red, and so
+does deleting the subtraction. It costs three seconds: writing out 9 GiB is
+what makes the full run take fifty.
+
 ### And against a mute subject
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 75 of the 217 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 75 of the 218 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -380,8 +395,8 @@ reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
 red instead of making the loop go round fewer times. Both were watched, and
 re-watched at the current count rather than left at the one they were written
-against: deleting one `eq` reports 210 against 211, and removing `symdeep`
-from the table reports 14 archives and 208 checks against 211, since that
+against: deleting one `eq` reports 211 against 212, and removing `symdeep`
+from the table reports 14 archives and 209 checks against 212, since that
 case carries three of them.
 
 That count had an arithmetic bug for as long as it existed. It subtracts the
@@ -497,7 +512,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 211 of the 217 under
+`TARX_SKIP_BIG=1`, so it runs 212 of the 218 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -610,14 +625,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 217 of the checks it has
+ok   the suite ran all 218 of the checks it has
 
-217 passed, 0 failed
+218 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 217 `ok` lines and takes
+(Elided with `...` for length. The full run prints 218 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 211 tests in a couple of seconds, and `make test-asan` runs those 211
+drops to 212 tests in a couple of seconds, and `make test-asan` runs those 212
 under `-fsanitize=address,undefined`.)
 
 ## Status

@@ -1492,6 +1492,27 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 75; ${mx_fail:-no} failed, floor 100)"
 	fi
 
+	# The 9 GiB block is skipped on a machine without 10 GiB free, and the
+	# count check then subtracts 6 for it.  That arithmetic is exercised
+	# only by a run nobody makes: `make test-asan`, or a clone on a small
+	# filesystem.  This file already got exactly that wrong once, for
+	# section 9's own two checks, and the comment at the bottom says why
+	# nobody saw it: every run that reaches it is red for other reasons.
+	# So the skipped path is a case, and the thing that makes it a skip
+	# rather than a failure is that it has to come out GREEN.  A skip that
+	# drops a check without adjusting the count turns this red, and so
+	# does one that fires when a fixture was never built.  It costs three
+	# seconds: the 9 GiB cases are what make the full run slow.
+	TARX_SELFTEST=1 TARX_SKIP_BIG=1 "$HERE/run.sh" >"$TMP/skip.out" 2>&1
+	skip_rc=$?
+	sk_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/skip.out")
+	if [ "$skip_rc" -eq 0 ] && [ "${sk_fail:-1}" -eq 0 ] &&
+	   grep -q '^skip big-file' "$TMP/skip.out"; then
+		ok "with the 9 GiB cases skipped the suite is green and says which it left out"
+	else
+		no "with the 9 GiB cases skipped the suite is green and says which it left out (rc=$skip_rc, ${sk_fail:-no} failed, $(grep -c '^skip big-file' "$TMP/skip.out") skip lines)"
+	fi
+
 	# With no oracle at all the answer is a refusal, not a wall of red.
 	noor=$(TARX_SELFTEST=1 GNUTAR="$TMP/stub/absent-tar" "$HERE/run.sh" 2>&1)
 	noor_rc=$?
@@ -1512,14 +1533,14 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=217
+want=218
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
-# Section 9 holds three counted checks and the rest of its verdict is a direct
+# Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
 # child run that reaches it is always red for other reasons, so the arithmetic
 # was never seen to be wrong; `TARX_SELFTEST=1 t/run.sh` against the real GNU
 # tar is the only green path through here and it reported "got 171 want 172".
-[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 3))
+[ "${TARX_SELFTEST:-0}" = 1 ] && want=$((want - 4))
 eq "the suite ran all $want of the checks it has" "$((pass + fail + 1))" "$want"
 
 echo
