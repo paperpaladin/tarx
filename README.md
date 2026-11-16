@@ -118,6 +118,22 @@ malformed and numeric-field archives come from `python3` heredocs in
 `t/run.sh`. Nothing is read from `../`, nothing is downloaded, and no fixture
 is committed.
 
+Nothing reads a fixture out of a directory, either, which is the other half
+of the same question: a corpus the builder has stopped writing is one a
+sweep over a directory still finds, from the last run or from another
+machine. All six places in `t/run.sh` that ask the filesystem for a set or a
+count were read for this. `samedir` counts both sides and fails on an empty
+one, which is the defect it was written for; the fixture's member count is
+pinned to the literal 40 and `find tree | sort` is only ever compared against
+GNU tar's listing of the archive built from that same tree; the hostile
+archive names come from `mkevil.py`'s stdout rather than from `ls`, are
+counted against 15, and a name whose archive is missing is a counted failure
+rather than a loop that goes round fewer times; and the two escape detectors
+read directories by design and have a positive control that plants a stray
+file and the payload and requires both to report them. The scratch directory
+carries the pid and is removed on the way out, so there is nothing for a
+later run to find.
+
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
