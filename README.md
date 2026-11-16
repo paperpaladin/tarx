@@ -105,13 +105,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 212 checks and prints which
+space from `stat -f` now, and the same clone runs 215 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 218 passed, 0 failed, in 53 seconds. The corpus is not
+`make && make test`: 221 passed, 0 failed, in 53 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -137,7 +137,7 @@ later run to find.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 212 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 215 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -355,11 +355,11 @@ itself. Three one-line edits to `t/run.sh` each left the suite claiming a
 full pass before the gate existed: `no()` not incrementing `fail`, the final
 `[ "$fail" -eq 0 ]` replaced by `true`, and `eq()` always taking the true
 branch. All three leave the child green as well, so the gate requires the
-child to be red by count (measured: 71 passed, 133 failed) and the list of
+child to be red by count (measured: 72 passed, 135 failed) and the list of
 vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
 them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
 not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 218.
+reports 0 against 221.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -386,7 +386,7 @@ what makes the full run take fifty.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 75 of the 218 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 75 of the 221 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -411,8 +411,8 @@ reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
 red instead of making the loop go round fewer times. Both were watched, and
 re-watched at the current count rather than left at the one they were written
-against: deleting one `eq` reports 211 against 212, and removing `symdeep`
-from the table reports 14 archives and 209 checks against 212, since that
+against: deleting one `eq` reports 214 against 215, and removing `symdeep`
+from the table reports 14 archives and 212 checks against 215, since that
 case carries three of them.
 
 That count had an arithmetic bug for as long as it existed. It subtracts the
@@ -471,6 +471,26 @@ Five distinct checks, because there are five distinct attacks:
 | symlink `d/link` -> `../../escape` | walk the target from the link's own directory; reject if the depth ever goes below the extraction root |
 | member `sub/up` is a legal symlink to `..`, then member `sub/up/escape`, **nothing suspicious in either name** | `lstat` every parent component before creating it and refuse if any is a symlink; write files with `unlink` then `O_CREAT\|O_EXCL\|O_NOFOLLOW` so no open can ever resolve through a link |
 
+Those five forbid. Nothing required tarx to ACCEPT anything, and a refusal
+needs an outside authority as much as an answer does: changing
+`path_unsafe`'s test from a component equal to `..` to a component
+containing one left the whole suite green at 212 passed, 0 failed, and tarx
+refusing `a..b`, `..x`, `x..` and `...`, all of which GNU tar extracts.
+There is an archive of lookalike names now, hand-written because GNU tar
+puts no `./` or doubled slash in an archive it writes: dots inside, before
+and after a component, three dots, a leading `./`, a `.` component in the
+middle, a doubled slash, a link target that climbs out of its own directory
+and comes back, and a link target with a `..` that cancels out. GNU tar
+extracts all of it, tarx has to produce the same tree and the same listing,
+and the member count is checked as well as the status, since exiting 0
+having written nothing also counts as not refusing.
+
+tarx is still deliberately stricter than GNU tar about symlinks that leave
+the destination: `tar -x` creates `link -> ../../escape` quite happily and
+only declines to write *through* it, where tarx refuses the member. That is
+the hard invariant and not an accident, but it is a divergence and it
+belongs on the list.
+
 The checks run on the *final* name, after pax and GNU overrides are applied:
 the easiest way to get this wrong is to validate `header.name` and then let a
 pax `path=../escape` record replace it.
@@ -528,7 +548,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 212 of the 218 under
+`TARX_SKIP_BIG=1`, so it runs 215 of the 221 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -641,14 +661,14 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 218 of the checks it has
+ok   the suite ran all 221 of the checks it has
 
-218 passed, 0 failed
+221 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 218 `ok` lines and takes
+(Elided with `...` for length. The full run prints 221 `ok` lines and takes
 about 40 seconds, nearly all of it the 9 GiB member. `TARX_SKIP_BIG=1 t/run.sh`
-drops to 212 tests in a couple of seconds, and `make test-asan` runs those 212
+drops to 215 tests in a couple of seconds, and `make test-asan` runs those 215
 under `-fsanitize=address,undefined`.)
 
 ## Status
@@ -686,27 +706,37 @@ What does not work, honestly:
 * No device nodes created on extract. They are listed, with the
   `major,minor` pair GNU tar shows in place of a size, and then skipped:
   `mknod` needs root.
-* Pax keywords other than `path`, `linkpath`, `size` and the `GNU.sparse.*`
-  family are ignored: `mtime`, `atime`, `ctime`, `uid`, `gid`, `uname`,
-  `gname`, `SCHILY.*` and `LIBARCHIVE.*`. For `--format=posix` archives whose
-  values do fit the fixed fields this is harmless, and GNU tar only writes
-  the record when they do not, so the loss is confined to a member with an
-  mtime outside the fixed field or with a fraction, a uid over 2097151, or an
-  owner name over 32 bytes. `size` used to be in this list and was the one
-  that lost data rather than detail, since the fixed field is zero when the
-  record is present.
+* Pax keywords: `path`, `linkpath`, `size`, `mtime`, `uid`, `gid`,
+  `uname`, `gname` and the `GNU.sparse.*` family are read. `atime`, `ctime`,
+  `charset`, `comment`, `SCHILY.*` and `LIBARCHIVE.*` are ignored, as is any
+  keyword this list does not name, which is what pax says to do with an
+  unknown one. GNU tar does not restore `atime` either without
+  `--atime-preserve`, so the loss there is `SCHILY.xattr.*`, which is the
+  xattr item in PLAN.md. The six that are read all used to be in the ignored
+  list, and three of them lost the value rather than some detail of it,
+  because `--format=posix` zeroes the fixed field when it writes the
+  record.
 * Permission-bit policy diverges from GNU tar in one direction. Like plain
   `tar -x`, tarx drops setuid/setgid/sticky bits unless it is running as root
   (the archive still *stores* them, so `tar -xp` recovers them). Unlike plain
   `tar -x`, tarx does not apply the umask to the remaining 0777 bits, so a
   mode-0666 member extracts as 0666 where GNU tar would give 0644, tarx behaves
   like `tar -xp` there. There is no `-p` flag to choose.
-* No sub-second mtime. Pre-epoch mtimes are clamped to 0,
-  not encoded in negative base-256.
+* No sub-second mtime: a pax `mtime=` record with a fraction is read and
+  the fraction dropped. On the write side a pre-epoch mtime is clamped to 0
+  rather than encoded in negative base-256, and a pre-epoch mtime in a fixed
+  field is read as 0 for the same reason; one arriving in a pax record is
+  read correctly.
 * No `-r`/`-u`/`--delete`/`--diff`, no member selection, no wildcards, no
   `--exclude`, no `--strip-components`, no incremental or multi-volume
   archives, no `--blocking-factor` (output is never padded past the two zero
   blocks, which is legal but unlike GNU's default 20-block padding).
+* A symlink whose target leaves the destination is refused, where GNU tar
+  creates it and only declines to write *through* it. Deliberate, it is the
+  hard invariant, and it does mean an archive holding `current -> ..` extracts
+  under `tar -x` and not under tarx. The other direction is tested: an archive
+  of names that only look hostile has to extract to the same tree GNU tar
+  produces.
 * The symlink-escape analysis is lexical, backed by a per-component
   `lstat` and `O_NOFOLLOW` opens. That is correct against a hostile *archive*,
   which is the threat model, but it is TOCTOU-racy against a hostile *process*

@@ -1152,6 +1152,80 @@ refute "pre-existing symlink in dest is not written through" \
 assert "pre-existing symlink case still refuses loudly" \
 	sh -c "'$TARX' -xf '$TMP/evil/through_existing.tar' -C '$TMP/jail/pre/dest' 2>&1 | grep -q REFUSING"
 
+# ---- and the other direction: names that look hostile and are not ----
+# Fifteen archives above prove tarx REFUSES. Nothing proved it accepts, so
+# the refusal had no outside authority in the direction that matters when a
+# check is tightened: GNU tar extracts every member below, and a path_unsafe
+# that rejects any component merely CONTAINING ".." instead of equal to it
+# leaves the whole suite green at 212 passed, 0 failed. Measured, with that
+# one-word edit planted.
+python3 - "$TMP/legal.tar" <<'LEGALPY'
+import sys
+
+def hdr(name, typ='0', size=0, link='', mode=0o644):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % mode
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[157:157+len(link)] = link.encode()
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+def mem(name, typ='0', content=b'', link='', mode=0o644):
+    return (hdr(name, typ, len(content), link, mode) + content
+            + b'\0' * (-len(content) % 512))
+
+out = (
+    mem('a..b', content=b'dots inside a component\n')
+    + mem('..x', content=b'leading dots\n')
+    + mem('x..', content=b'trailing dots\n')
+    + mem('.../f', content=b'three dots is an ordinary directory\n')
+    + mem('./a/f', content=b'a leading ./\n')
+    + mem('b/', '5', mode=0o755)
+    + mem('b/./c', content=b'a "." component in the middle\n')
+    + mem('d//e', content=b'a doubled slash\n')
+    # a link target that climbs out of its own directory and comes back,
+    # which never leaves the destination and must not be refused
+    + mem('g', content=b'link target\n')
+    + mem('h/', '5', mode=0o755)
+    + mem('h/i/', '5', mode=0o755)
+    + mem('h/i/climbs', '2', link='../../g')
+    # ... and one with a ".." in the middle that cancels out
+    + mem('j/', '5', mode=0o755)
+    + mem('j/k', content=b'through a cancelled ..\n')
+    + mem('cancels', '2', link='j/../j/k')
+)
+open(sys.argv[1], 'wb').write(out + b'\0' * 1024)
+LEGALPY
+rm -rf "$TMP/legal-x" "$TMP/legal-g"; mkdir -p "$TMP/legal-x" "$TMP/legal-g"
+legal_out=$("$TARX" -xf "$TMP/legal.tar" -C "$TMP/legal-x" 2>&1); legal_rc=$?
+# The member count too, not just the status: exit 0 having written nothing
+# satisfies "did not refuse" without extracting anything.
+legal_n=$(find "$TMP/legal-x" -mindepth 1 | wc -l)
+if [ "$legal_rc" -eq 0 ] && [ "$legal_n" -eq 18 ] &&
+   ! printf '%s' "$legal_out" | grep -q REFUSING; then
+	ok "names that only look hostile are extracted, not refused"
+else
+	no "names that only look hostile are extracted, not refused (rc=$legal_rc, $legal_n entries, $(printf '%s' "$legal_out" | tr '\n' ';'))"
+fi
+if oracle "GNU tar -xf, the reference extraction of the lookalike names" \
+	"$GNUTAR" -xf "$TMP/legal.tar" -C "$TMP/legal-g"
+then
+	samedir "lookalike names: extracted tree matches GNU's" \
+		"$TMP/legal-g" "$TMP/legal-x"
+fi
+same_tv "lookalike names: whole -tv listing is byte-identical" "$TMP/legal.tar"
+rm -rf "$TMP/legal-x" "$TMP/legal-g" "$TMP/legal.tar"
+
 # ===================================================================== #
 # 8. hostile / malformed input must not crash                           #
 # ===================================================================== #
@@ -1533,7 +1607,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=218
+want=221
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
