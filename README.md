@@ -677,7 +677,9 @@ What works: ustar read and write; directories, regular files, symlinks
 (including relative and dangling ones), hard links, FIFOs; mode bits and mtime;
 paths over 100 bytes via both the `prefix`/`name` split and pax `path=`; link
 targets over 100 bytes via pax `linkpath=`; sizes over 8 GiB via base-256;
-reading pax `x`/`g` headers and GNU `L`/`K` members; reading GNU sparse
+reading pax `x`/`g` headers and GNU `L`/`K` members; reading the pax
+`path=`, `linkpath=`, `size=`, `mtime=`, `uid=`, `gid=`, `uname=` and
+`gname=` keywords; reading GNU sparse
 members in all four encodings (old `S` plus pax 0.0, 0.1 and 1.0); the
 two-zero-block terminator; `-f -` for pipes; the full traversal-refusal set above. Clean under
 `-Wall -Wextra`, ASan, UBSan and Valgrind.
@@ -747,7 +749,7 @@ What does not work, honestly:
 
 ## Design
 
-One file, 1522 lines, three parts.
+One file, 1722 lines, three parts.
 
 *Header codec.* A `struct tarhdr` of nothing but `char` arrays, so it has no
 padding and a `_Static_assert` pins `sizeof` at 512. `put_num`/`get_num` handle
