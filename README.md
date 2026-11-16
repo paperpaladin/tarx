@@ -474,7 +474,8 @@ Five distinct checks, because there are five distinct attacks:
 Those five forbid. Nothing required tarx to ACCEPT anything, and a refusal
 needs an outside authority as much as an answer does: changing
 `path_unsafe`'s test from a component equal to `..` to a component
-containing one left the whole suite green at 212 passed, 0 failed, and tarx
+containing one left the suite as it then was green, 212 passed with the
+9 GiB cases skipped, and tarx
 refusing `a..b`, `..x`, `x..` and `...`, all of which GNU tar extracts.
 There is an archive of lookalike names now, hand-written because GNU tar
 puts no `./` or doubled slash in an archive it writes: dots inside, before

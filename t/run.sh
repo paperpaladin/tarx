@@ -1157,8 +1157,8 @@ assert "pre-existing symlink case still refuses loudly" \
 # the refusal had no outside authority in the direction that matters when a
 # check is tightened: GNU tar extracts every member below, and a path_unsafe
 # that rejects any component merely CONTAINING ".." instead of equal to it
-# leaves the whole suite green at 212 passed, 0 failed. Measured, with that
-# one-word edit planted.
+# left the suite as it then was green, 212 passed with the 9 GiB cases
+# skipped. Measured, with that one-word edit planted.
 python3 - "$TMP/legal.tar" <<'LEGALPY'
 import sys
 
