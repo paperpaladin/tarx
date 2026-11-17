@@ -276,9 +276,27 @@ Ranked, strongest first.
       Reverting any of the three turns the suite red, the width by all eight
       new checks. Time zone needed no change but is now checked, in two zones
       either side of the date line so the day differs and not only the hour.
-      Locale needed none either: GNU tar's timestamp format is fixed, and
-      `de_DE.UTF-8`, `ja_JP.UTF-8` and `tr_TR.UTF-8` all produce the same
-      bytes as `C`.
+      corrected: the locale half of this said "needed none either", on the
+      evidence that `de_DE.UTF-8`, `ja_JP.UTF-8` and `tr_TR.UTF-8` produce
+      the same bytes as `C`. None of those three locales is installed on
+      this machine, so all three WERE the C locale, and what was compared
+      was the timestamp, which is the one part of the line GNU tar does not
+      vary by locale. The name is: tar quotes a member name and a link
+      target, so a byte that is not a printable character comes out as
+      \ooo, and tarx printed the bytes. Under `LC_ALL=C` the fixture tree's
+      own UTF-8 member listed eight octal escapes out of GNU tar and raw
+      bytes out of tarx; a member whose name holds a newline produced two
+      listing lines out of tarx and one out of tar. tarx sets `LC_CTYPE`
+      from the environment and asks `mbrtowc`/`iswprint` now, because
+      whether a multibyte character is printable is what the locale decides
+      and `isprint` on each byte gets the UTF-8 case wrong in the other
+      direction. Five checks: a hand-written archive with one member per
+      byte value, all 255 of them, diffed whole in the ambient locale and
+      again under `C`, the fixture tree under `C`, the plain `-t` listing
+      (a second printf, equally raw), and GNU tar's own side of it asserted
+      to really hold escapes, since two listings agreeing that nothing
+      needed quoting would satisfy the other four. Reverting the quoting
+      turns four of the five red.
 - [ ] `-p`/`--preserve-permissions` and umask-aware extraction, so the two
       permission policies are selectable and both match GNU exactly
       why: tarx currently sits between GNU's two modes (no umask like `-xp`,

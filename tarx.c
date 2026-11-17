@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <locale.h>
 #include <pwd.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -30,6 +31,8 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
+#include <wctype.h>
 
 #define BLK 512
 
@@ -116,6 +119,65 @@ static char *xstrdup(const char *s)
 	char *p = xmalloc(n);
 	memcpy(p, s, n);
 	return p;
+}
+
+/* A name printed raw is not what GNU tar prints.  tar quotes a member name
+ * and a link target before listing them, so a byte that is not a printable
+ * character in the current locale comes out as a three-digit octal escape, a
+ * backslash comes out doubled, and seven control bytes get their C escape
+ * letters.  tarx printed the bytes, so any archive holding such a name listed
+ * differently from the oracle, and a name containing a newline split one
+ * listing line into two.  Read off tar 1.35 byte by byte over all 255
+ * values, in the C locale and in en_US.UTF-8.
+ *
+ * The locale is the whole of why this needs mbrtowc rather than isprint: a
+ * valid multibyte character the locale can print is passed through whole, so
+ * a u-umlaut in a member name lists raw under a UTF-8 LC_CTYPE and as two
+ * octal escapes under the C locale, and tar does both.  Caller frees. */
+static char *qname(const char *s)
+{
+	size_t n = strlen(s);
+	char *out = xmalloc(n * 4 + 1);	/* \ooo is the widest form */
+	size_t o = 0;
+	mbstate_t st;
+	memset(&st, 0, sizeof st);
+	for (size_t i = 0; i < n;) {
+		unsigned char c = (unsigned char)s[i];
+		const char *esc = NULL;
+		switch (c) {
+		case '\\': esc = "\\\\"; break;
+		case '\a': esc = "\\a"; break;
+		case '\b': esc = "\\b"; break;
+		case '\t': esc = "\\t"; break;
+		case '\n': esc = "\\n"; break;
+		case '\v': esc = "\\v"; break;
+		case '\f': esc = "\\f"; break;
+		case '\r': esc = "\\r"; break;
+		}
+		if (esc) {
+			memcpy(out + o, esc, 2);
+			o += 2;
+			i++;
+			memset(&st, 0, sizeof st);
+			continue;
+		}
+		wchar_t wc;
+		size_t len = mbrtowc(&wc, s + i, n - i, &st);
+		if (len != 0 && len != (size_t)-1 && len != (size_t)-2 &&
+		    iswprint((wint_t)wc)) {
+			memcpy(out + o, s + i, len);
+			o += len;
+			i += len;
+			continue;
+		}
+		/* Not a printable character: one byte as three octal digits,
+		 * and the conversion state starts again. */
+		o += (size_t)snprintf(out + o, 5, "\\%03o", c);
+		i++;
+		memset(&st, 0, sizeof st);
+	}
+	out[o] = '\0';
+	return out;
 }
 
 /* ---------------------------------------------------------------- raw I/O */
@@ -596,8 +658,13 @@ static void add_path(const char *path)
 	if (!S_ISDIR(st.st_mode) && st.st_nlink > 1) {
 		for (size_t i = 0; i < nhl; i++)
 			if (hls[i].dev == st.st_dev && hls[i].ino == st.st_ino) {
-				if (opt_v)
-					printf("%s link to %s\n", path, hls[i].name);
+				if (opt_v) {
+					char *qp = qname(path);
+					char *ql = qname(hls[i].name);
+					printf("%s link to %s\n", qp, ql);
+					free(qp);
+					free(ql);
+				}
 				write_member(path, &st, T_LNK, hls[i].name, 0);
 				return;
 			}
@@ -613,8 +680,11 @@ static void add_path(const char *path)
 		nhl++;
 	}
 
-	if (opt_v)
-		printf("%s%s\n", path, S_ISDIR(st.st_mode) ? "/" : "");
+	if (opt_v) {
+		char *qp = qname(path);
+		printf("%s%s\n", qp, S_ISDIR(st.st_mode) ? "/" : "");
+		free(qp);
+	}
 
 	if (S_ISDIR(st.st_mode)) {
 		/* Directory members carry a trailing '/' by convention; some
@@ -1531,13 +1601,19 @@ static void do_read(int extract)
 				int need = ugl + 1 + (int)strlen(szb);
 				if (need > ugw)
 					ugw = need;
+				char *qn = qname(name);
+				char *ql = qname(lname);
 				printf("%s %s/%s%*s %s %s%s%s\n", ms, unp, gnp,
-				       ugw - ugl, szb, ts, name,
+				       ugw - ugl, szb, ts, qn,
 				       type == T_SYM ? " -> " : type == T_LNK ?
 				       " link to " : "",
-				       (type == T_SYM || type == T_LNK) ? lname : "");
+				       (type == T_SYM || type == T_LNK) ? ql : "");
+				free(qn);
+				free(ql);
 			} else {
-				printf("%s\n", name);
+				char *qn = qname(name);
+				printf("%s\n", qn);
+				free(qn);
 			}
 			skip_data(size);
 			goto next;
@@ -1561,8 +1637,11 @@ static void do_read(int extract)
 			skip_data(size);
 			goto next;
 		}
-		if (opt_v)
-			printf("%s\n", name);
+		if (opt_v) {
+			char *qn = qname(name);
+			printf("%s\n", qn);
+			free(qn);
+		}
 
 		switch (type) {
 		case T_DIR:
@@ -1669,6 +1748,12 @@ int main(int argc, char **argv)
 	int mode = 0;
 	const char *dir = NULL;
 	int c;
+
+	/* LC_CTYPE only, and only because the listing has to quote a name the
+	 * way GNU tar does: which bytes form a printable character is the
+	 * locale's answer, and tar asks it.  Nothing else in here is
+	 * locale-dependent; the timestamp format is fixed. */
+	setlocale(LC_CTYPE, "");
 
 	while ((c = getopt(argc, argv, "ctxvf:C:")) != -1) {
 		switch (c) {

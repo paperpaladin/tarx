@@ -82,11 +82,18 @@ samedir() {
 # starting at 19 (tarx used a constant 11, agreeing with GNU on no line at
 # all), and an empty uname field means "list the uid", which tarx printed as
 # nothing at all.
+# The fourth argument is LC_CTYPE, because which bytes of a name GNU tar
+# quotes is the locale's answer and not a constant: a member name holding a
+# valid UTF-8 character lists raw under a UTF-8 locale and as octal escapes
+# under C, and tar does both.
 same_tv() {
-	local n=$1 ar=$2 tz=${3:-${TZ:-}}
+	local n=$1 ar=$2 tz=${3:-${TZ:-}} lc=${4:-}
 	local rcg rcx
-	TZ=$tz "$GNUTAR" -tvf "$ar" >"$TMP/tv.gnu" 2>/dev/null; rcg=$?
-	TZ=$tz "$TARX"   -tvf "$ar" >"$TMP/tv.tarx" 2>/dev/null; rcx=$?
+	# `env`, because an assignment that arrives from an expansion is a
+	# command word and not an assignment: TZ=$tz ${lc:+LC_ALL=$lc} cmd
+	# looks right and runs "LC_ALL=C" as a program, rc 127.
+	TZ=$tz env ${lc:+LC_ALL=$lc} "$GNUTAR" -tvf "$ar" >"$TMP/tv.gnu" 2>/dev/null; rcg=$?
+	TZ=$tz env ${lc:+LC_ALL=$lc} "$TARX"   -tvf "$ar" >"$TMP/tv.tarx" 2>/dev/null; rcx=$?
 	if [ "$rcg" -ne 0 ] || [ "$rcx" -ne 0 ] || [ ! -s "$TMP/tv.gnu" ]; then
 		no "$n (nothing compared: tar rc=$rcg, tarx rc=$rcx, $(wc -l <"$TMP/tv.gnu") lines)"
 	elif diff -q "$TMP/tv.gnu" "$TMP/tv.tarx" >/dev/null; then
@@ -316,6 +323,72 @@ open(sys.argv[1], 'wb').write(out + b'\0' * 1024)
 TVPY
 same_tv "wide owners, empty unames and device nodes list exactly as GNU does" \
 	"$TMP/tvwide.tar"
+
+# ---- a name is quoted before it is listed, and the locale picks which ----
+# The listing comparison above was over names made of printable ASCII and one
+# valid UTF-8 member, which is the one case where printing the bytes raw is
+# right.  GNU tar quotes: a byte that is not a printable character comes out
+# as \ooo, a backslash doubles, and seven control bytes get their C escape
+# letters.  tarx printed the bytes, so a member called "nl\nx" produced TWO
+# listing lines, and in the C locale the fixture tree's own UTF-8 member
+# listed raw where GNU tar listed eight octal escapes.  Found by the mutation
+# sweep at the end of this file once it started reading the listings of the
+# mutants both programs accept.
+#
+# Every byte value gets its own member, so the comparison is over the whole
+# table rather than over the handful of forms someone thought to name.
+python3 - "$TMP/qnames.tar" <<'QPY'
+import sys
+
+def mem(name, typ=b'0', link=b''):
+    h = bytearray(512)
+    h[0:len(name)] = name
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % 0
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156:157] = typ
+    h[157:157+len(link)] = link
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+out = b''.join(mem(b'b%03d-' % i + bytes([i])) for i in range(1, 256))
+# and a link target, which goes through the same quoting and had the same bug
+out += mem(b'lnk', b'2', b'tgt\x01\x82\\ y')
+# valid multibyte, printable under a UTF-8 LC_CTYPE and not under C
+out += mem('mb-\u00fc\u00f1-x'.encode())
+open(sys.argv[1], 'wb').write(out + b'\0' * 1024)
+QPY
+same_tv "every byte value in a member name quotes as GNU tar quotes it" \
+	"$TMP/qnames.tar"
+same_tv "the same table in the C locale, where a UTF-8 name escapes too" \
+	"$TMP/qnames.tar" "" C
+same_tv "the fixture tree's UTF-8 member lists as GNU lists it in the C locale" \
+	"$TMP/x.tar" "" C
+# The plain listing quotes as well, which is a separate printf and was equally
+# raw.
+LC_ALL=C "$GNUTAR" -tf "$TMP/qnames.tar" >"$TMP/q.gnu" 2>/dev/null
+LC_ALL=C "$TARX"   -tf "$TMP/qnames.tar" >"$TMP/q.tarx" 2>/dev/null
+if [ -s "$TMP/q.gnu" ] && diff -q "$TMP/q.gnu" "$TMP/q.tarx" >/dev/null; then
+	ok "the plain -t listing quotes the same way, not only -tv"
+else
+	no "the plain -t listing quotes the same way, not only -tv ($(diff "$TMP/q.gnu" "$TMP/q.tarx" | head -4 | tr '\n' ';'))"
+fi
+# ... and the comparison is only worth anything if GNU tar's side really does
+# hold escapes.  Two listings agreeing that nothing needed quoting would pass
+# every check above.
+if grep -q 'b130-\\202$' "$TMP/q.gnu" && grep -q 'b092-\\\\$' "$TMP/q.gnu" &&
+   grep -q 'b010-\\n$' "$TMP/q.gnu" && grep -q 'b065-A$' "$TMP/q.gnu"; then
+	ok "GNU tar's own listing of that table holds the escapes (oracle sanity)"
+else
+	no "GNU tar's own listing of that table holds the escapes (oracle sanity)"
+fi
 
 # ===================================================================== #
 # 3. tarx -> tarx round trip                                            #
@@ -1560,10 +1633,10 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	mx_pass=$(sed -n 's/^\([0-9]*\) passed, [0-9]* failed$/\1/p' "$TMP/mutex.out")
 	mx_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/mutex.out")
 	if [ "${mx_fail:-0}" -ge 100 ] && [ -n "$mx_pass" ] &&
-	   [ "$mx_pass" -le 75 ]; then
+	   [ "$mx_pass" -le 76 ]; then
 		ok "a tarx that does nothing satisfies no more of this suite than it did"
 	else
-		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 75; ${mx_fail:-no} failed, floor 100)"
+		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 76; ${mx_fail:-no} failed, floor 100)"
 	fi
 
 	# The 9 GiB block is skipped on a machine without 10 GiB free, and the
@@ -1607,7 +1680,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=221
+want=226
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
