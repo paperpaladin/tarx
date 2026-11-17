@@ -562,10 +562,25 @@ stops at EOF, a map claiming more data than the member stores, and one extent
 running past the declared size) must be refused with nothing written past the
 stored bytes; and 1000 mutations of a real archive (1 to 4 bytes each, not
 one) are fed to the header parser, asserting no crash AND that GNU tar
-reaches the same accept-or-reject verdict on each one. Measured, so the
-figures are not guesses: 927 of the 1000 change at least one byte of a
-header block (41 of the archive's 54 blocks are headers), 940 are refused by
-both readers, 60 are read by both. Asserting no crash alone was thin for a
+reaches the same accept-or-reject verdict on each one, and where both read
+it, lists the same bytes. Measured, so the figures are not guesses: 927 of
+the 1000 are refused by both readers and 73 are read by both. Of the
+refusals 919 change a byte of one of the archive's 42 member header blocks,
+which breaks a checksum, and 8 change a byte of a trailing zero block, which
+loses the end of the archive; of the 73 accepts, 64 land only in file data
+and 7 in a trailing zero block, which GNU tar tolerates. (This said 940 and
+60, measured against a fixture tree that has since grown two members.)
+
+Those 73 were accepts nobody read. The verdict comparison asked only whether
+both programs exited 0, so a mutant both of them list differently counted as
+agreement, and two of the 73 did: a flipped byte inside a member name and
+another inside a link target, where GNU tar prints an octal escape and tarx
+printed the byte. That is the quoting divergence above, and it was found
+here. All 73 listings are compared byte for byte now, an accept where either
+side printed nothing is a failure rather than two empty strings compared, and
+the number compared is asserted equal to the number accepted, since a
+comparison that quietly stopped running for half the corpus would leave the
+accept and reject counts satisfied. Asserting no crash alone was thin for a
 corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an

@@ -1428,6 +1428,7 @@ tmp, tarx, gnutar = sys.argv[1], sys.argv[2], sys.argv[3]
 base = bytearray(open(tmp + '/x.tar', 'rb').read())
 random.seed(1)
 crashed, diverged, verdict = [], [], {}
+listdiff, mute, listed = [], [], 0
 for i in range(1000):
     m = bytearray(base)
     for _ in range(random.randint(1, 4)):
@@ -1436,9 +1437,10 @@ for i in range(1000):
 
     def run(prog):
         return subprocess.run([prog, '-tvf', '-'], input=b,
-                              stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL).returncode
-    a, g = run(tarx), run(gnutar)
+                              stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL)
+    ra, rg = run(tarx), run(gnutar)
+    a, g = ra.returncode, rg.returncode
     if a < 0 or a >= 128:
         crashed.append((i, a))
     ka, kg = a == 0, g == 0
@@ -1446,11 +1448,30 @@ for i in range(1000):
     if ka != kg:
         diverged.append((i, a, g))
         open('%s/mut-diverged-%d.tar' % (tmp, i), 'wb').write(b)
+    elif ka:
+        # The accept direction, which nobody read.  A verdict of "both
+        # accepted" says nothing about what either one listed.
+        if not rg.stdout or not ra.stdout:
+            mute.append((i, len(ra.stdout), len(rg.stdout)))
+        elif ra.stdout != rg.stdout:
+            listdiff.append(i)
+            open('%s/mut-listdiff-%d.tar' % (tmp, i), 'wb').write(b)
+        else:
+            listed += 1
 assert not crashed, 'crashed: %r' % crashed[:5]
 assert not diverged, ('tarx and GNU tar disagree on accept/reject: %r '
                       '(mutant number, tarx rc, tar rc)' % diverged[:5])
+assert not mute, ('an accepted mutant listed nothing, so nothing was '
+                  'compared: %r (mutant, tarx bytes, tar bytes)' % mute[:5])
+assert not listdiff, ('both read it and they list it differently: %r'
+                      % listdiff[:5])
 assert verdict.get((True, True), 0) > 20, 'nothing was accepted: %r' % verdict
 assert verdict.get((False, False), 0) > 500, 'nothing was rejected: %r' % verdict
+# Every accept, not most of them: a listing comparison that silently stopped
+# running for half the corpus would leave both counts above satisfied.
+assert listed == verdict[(True, True)], ('%d listings compared, %d accepted'
+                                         % (listed, verdict[(True, True)]))
+print('%d accepted by both, all %d listings byte-identical' % (listed, listed))
 PY
 then
 	ok "1000 mutated archives: no crash, and GNU tar's verdict on every one"
