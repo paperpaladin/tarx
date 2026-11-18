@@ -1528,75 +1528,136 @@ fi
 # tarx refused four forms GNU tar reads without a word of complaint, and
 # accepted five GNU tar refuses.  The first was found by the mutation sweep
 # comparing verdicts rather than only checking for a crash.
-if python3 - "$TARX" "$GNUTAR" >"$TMP/num.out" 2>&1 <<'PY'
-import subprocess, sys
-tarx, gnutar = sys.argv[1], sys.argv[2]
+#
+# It kept the sweep's defect along with its idea, though: the verdict was the
+# whole comparison, so every form GNU tar READS went past with its listing
+# discarded, and nothing here was ever extracted.  The fix did not travel the
+# forty lines from one sweep to the other.  Nothing was found in the accept
+# direction, 23 listings and 23 extracted trees identical, which is a
+# measured negative rather than a reason the leg should not be here.
+if python3 - "$TARX" "$GNUTAR" "$TMP" >"$TMP/num.out" 2>&1 <<'PYNUM'
+import os, shutil, subprocess, sys
+tarx, gnutar, tmp = sys.argv[1], sys.argv[2], sys.argv[3]
 
-def hdr(size=None, chksum=None, blank=None):
-    h = bytearray(512)
-    h[0:9] = b'probe.txt'
-    h[100:108] = b'%07o\0' % 0o644
-    h[108:116] = b'%07o\0' % 0
-    h[116:124] = b'%07o\0' % 0
-    h[124:136] = size if size else b'%011o\0' % 0
-    h[136:148] = b'%011o\0' % 0
-    h[148:156] = b' ' * 8
-    h[156] = ord('0')
-    h[257:263] = b'ustar\0'
-    h[263:265] = b'00'
-    if blank:
-        off, n = {'mode': (100, 8), 'uid': (108, 8), 'gid': (116, 8),
-                  'size': (124, 12), 'mtime': (136, 12)}[blank]
-        h[off:off+n] = b' ' * n
-    h[148:156] = chksum if chksum else b'%06o\0 ' % sum(h)
-    return bytes(h) + b'\0' * 1024
+# Two tables of the same forms, and the second is the one that can see a wrong
+# ANSWER rather than a wrong accept-or-reject.  With a declared size of zero
+# every form that parses at all parses to the same thing, so the table could
+# only ever ask "did it parse".  The second declares 12 bytes and puts a block
+# of data behind the header, so a reader that gets the number wrong loses its
+# place in the block stream and has a bad checksum to show for it.  That is
+# the shape the pax size= record was found by, and it moves one verdict: an
+# all-NUL size field reads as 0 either way, which is right in the first table
+# and desynchronises the second.
+def build(sz, data):
+    def hdr(size=None, chksum=None, blank=None):
+        h = bytearray(512)
+        h[0:9] = b'probe.txt'
+        h[100:108] = b'%07o\0' % 0o644
+        h[108:116] = b'%07o\0' % 0
+        h[116:124] = b'%07o\0' % 0
+        h[124:136] = size if size else b'%011o\0' % sz
+        h[136:148] = b'%011o\0' % 0
+        h[148:156] = b' ' * 8
+        h[156] = ord('0')
+        h[257:263] = b'ustar\0'
+        h[263:265] = b'00'
+        if blank:
+            off, n = {'mode': (100, 8), 'uid': (108, 8), 'gid': (116, 8),
+                      'size': (124, 12), 'mtime': (136, 12)}[blank]
+            h[off:off+n] = b' ' * n
+        h[148:156] = chksum if chksum else b'%06o\0 ' % sum(h)
+        return bytes(h) + data + b'\0' * (-len(data) % 512) + b'\0' * 1024
 
-s = sum(bytearray(hdr())[0:148]) + sum(bytearray(hdr())[156:512]) + ord(' ') * 8
-forms = [
-    # (what it is, archive bytes)
-    ('size: 11 digits then NUL',        hdr(size=b'%011o\0' % 0)),
-    ('size: 11 digits then space',      hdr(size=b'%011o ' % 0)),
-    ('size: 12 digits, no terminator',  hdr(size=b'%012o' % 0)),
-    ('size: NUL then junk after it',    hdr(size=b'%010o\0&' % 0)),
-    ('size: space then junk after it',  hdr(size=b'%010o &' % 0)),
-    ('size: junk where the terminator belongs', hdr(size=b'%010o&\0' % 0)),
-    ('size: leading blanks then digits', hdr(size=b'   %08o\0' % 0)),
-    ('size: all NUL',                   hdr(size=b'\0' * 12)),
-    ('chksum: 6 digits, NUL, space',    hdr(chksum=b'%06o\0 ' % s)),
-    ('chksum: 6 digits, NUL, junk',     hdr(chksum=b'%06o\0&' % s)),
-    ('chksum: 6 digits, space, junk',   hdr(chksum=b'%06o &' % s)),
-    ('chksum: 7 digits then NUL',       hdr(chksum=b'%07o\0' % s)),
-    ('chksum: 8 digits, no terminator', hdr(chksum=b'%08o' % s)),
-]
-forms += [('%s: nothing but blanks' % f, hdr(blank=f))
-          for f in ('mode', 'uid', 'gid', 'size', 'mtime')]
+    c = sum(bytearray(hdr())[0:148]) + sum(bytearray(hdr())[156:512]) \
+        + ord(' ') * 8
+    forms = [
+        ('size: 11 digits then NUL',        hdr(size=b'%011o\0' % sz)),
+        ('size: 11 digits then space',      hdr(size=b'%011o ' % sz)),
+        ('size: 12 digits, no terminator',  hdr(size=b'%012o' % sz)),
+        ('size: NUL then junk after it',    hdr(size=b'%010o\0&' % sz)),
+        ('size: space then junk after it',  hdr(size=b'%010o &' % sz)),
+        ('size: junk where the terminator belongs', hdr(size=b'%010o&\0' % sz)),
+        ('size: leading blanks then digits', hdr(size=b'   %08o\0' % sz)),
+        ('size: all NUL',                   hdr(size=b'\0' * 12)),
+        ('chksum: 6 digits, NUL, space',    hdr(chksum=b'%06o\0 ' % c)),
+        ('chksum: 6 digits, NUL, junk',     hdr(chksum=b'%06o\0&' % c)),
+        ('chksum: 6 digits, space, junk',   hdr(chksum=b'%06o &' % c)),
+        ('chksum: 7 digits then NUL',       hdr(chksum=b'%07o\0' % c)),
+        ('chksum: 8 digits, no terminator', hdr(chksum=b'%08o' % c)),
+    ]
+    forms += [('%s: nothing but blanks' % f, hdr(blank=f))
+              for f in ('mode', 'uid', 'gid', 'size', 'mtime')]
+    return forms
 
-def verdict(prog, arc):
-    return subprocess.run([prog, '-tf', '-'], input=arc,
-                          stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL).returncode == 0
+forms = ([('size 0, ' + w, a) for w, a in build(0, b'')]
+         + [('size 12, ' + w, a) for w, a in build(12, b'hello world\n')])
 
-bad, accepted, refused = [], 0, 0
+def listing(prog, arc):
+    r = subprocess.run([prog, '-tvf', '-'], input=arc,
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return r.returncode, r.stdout
+
+def unpack(prog, arc, dest):
+    shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(dest)
+    rc = subprocess.run([prog, '-xf', '-', '-C', dest], input=arc,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL).returncode
+    out = []
+    for root, ds, fs in os.walk(dest):
+        for f in sorted(ds + fs):
+            q = os.path.join(root, f)
+            out.append((os.path.relpath(q, dest),
+                        open(q, 'rb').read() if os.path.isfile(q) else None))
+    return rc, sorted(out)
+
+bad, accepted, refused, compared, unpacked = [], 0, 0, 0, 0
 for what, arc in forms:
-    a, g = verdict(tarx, arc), verdict(gnutar, arc)
+    ra, outa = listing(tarx, arc)
+    rg, outg = listing(gnutar, arc)
+    a, g = ra == 0, rg == 0
     if a != g:
         bad.append('%s: tarx %s, GNU tar %s'
-                   % (what, 'read' if a else 'refused', 'read' if g else 'refused'))
+                   % (what, 'read' if a else 'refused',
+                      'read' if g else 'refused'))
+    elif g:
+        # The accept direction, discarded here exactly as it was in the
+        # mutation sweep above: both exiting 0 says nothing about what either
+        # one read out of the field.
+        if not outg or not outa:
+            bad.append('%s: read by both and neither listed anything' % what)
+        elif outa != outg:
+            bad.append('%s: both read it, different listing: %r against %r'
+                       % (what, outg, outa))
+        else:
+            compared += 1
+            xa = unpack(tarx, arc, tmp + '/numx/a')
+            xg = unpack(gnutar, arc, tmp + '/numx/g')
+            if not xg[1] or not xa[1]:
+                bad.append('%s: read by both and nothing was extracted' % what)
+            elif xa != xg:
+                bad.append('%s: both read it, different extraction: %r '
+                           'against %r' % (what, xg, xa))
+            else:
+                unpacked += 1
     if g:
         accepted += 1
     else:
         refused += 1
+shutil.rmtree(tmp + '/numx', ignore_errors=True)
 assert not bad, '; '.join(bad)
 # A table GNU tar refuses outright, or reads outright, agrees with the oracle
 # while testing one branch.  Both outcomes have to be in it.
 assert accepted >= 8 and refused >= 6, 'lopsided table: %d read, %d refused' % (accepted, refused)
-print('%d forms: %d read by GNU tar, %d refused' % (len(forms), accepted, refused))
-PY
+# Every form GNU tar read, not most of them.
+assert compared == accepted and unpacked == accepted, (
+    '%d read, %d listings compared, %d trees compared'
+    % (accepted, compared, unpacked))
+print('%d forms: %d read by GNU tar, %d refused; %d listings and %d trees'
+      % (len(forms), accepted, refused, compared, unpacked))
+PYNUM
 then
-	# A check name has to be a constant: the self-check at the end matches
-	# this run's names against the mute-oracle run's, and a count in the name
-	# would differ between the two and never line up.
-	ok "numeric field forms: tarx reaches GNU tar's verdict on every one"
+	ok "numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one"
 else
 	no "numeric field forms: $(tail -c 500 "$TMP/num.out" | tr '\n' ' ')"
 fi

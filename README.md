@@ -312,10 +312,30 @@ a tarx-only round trip:
    base-256 field that GNU tar reads and tarx does not, so turning that into
    a refusal would be a new divergence in the direction that matters more.
 
-   Both are pinned by a table of eighteen field forms whose expected answer
-   is whatever GNU tar does with it. The table has to hold both outcomes, and
+   Both are pinned by a table of field forms whose expected answer is
+   whatever GNU tar does with it. The table has to hold both outcomes, and
    asserts that it does, because a table GNU tar refuses outright would agree
    with the oracle while exercising one branch.
+
+   It also inherited the mutation sweep's defect along with its idea. The
+   verdict was the whole comparison, so the forms GNU tar READS went past
+   with their listings discarded, and nothing in this table was ever
+   extracted. The fix for that in the sweep did not travel the forty lines to
+   here. Both are compared now, on every form GNU tar reads, and the count
+   compared is asserted equal to the count read.
+
+   The table is 36 forms rather than eighteen for the same reason. Every one
+   declared a size of zero, so each form could only ask "did the field
+   parse", never "did it parse to the right number": a reader that got the
+   value wrong had no data behind the header to lose its place in. The
+   eighteen are repeated with a declared size of 12 and a block of data after
+   them, which is the shape the pax `size=` record was found by, and it moves
+   one verdict, an all-NUL size field reading as 0 being right in the first
+   table and a desynchronised stream in the second. 23 of the 36 are read by
+   GNU tar, and all 23 listings and all 23 extracted trees are identical.
+   Nothing was found in that direction, which is a measured negative; the
+   legs are not decorations, since an extraction that drops the last byte of
+   a member makes the new one name the three forms it saw it on.
 
 5. The suite could not tell an agreeing oracle from a silent one.
    Pointed at a `tar` stub that printed nothing and exited 0, it reported 98
@@ -707,7 +727,7 @@ ok   malformed[sp_short]: refused cleanly (rc=2), no signal
 ok   malformed[sp_overclaim]: no data written past the stored size
 ok   GNU tar also rejects sp_short (oracle sanity)
 ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
-ok   numeric field forms: tarx reaches GNU tar's verdict on every one
+ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run was a real run, not a crash
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
 ok   the suite ran all 226 of the checks it has
