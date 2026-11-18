@@ -580,7 +580,19 @@ here. All 73 listings are compared byte for byte now, an accept where either
 side printed nothing is a failure rather than two empty strings compared, and
 the number compared is asserted equal to the number accepted, since a
 comparison that quietly stopped running for half the corpus would leave the
-accept and reject counts satisfied. Asserting no crash alone was thin for a
+accept and reject counts satisfied.
+
+The sweep also had no `-x` leg at all. Everything it drove was `-tvf`, so a
+thousand corrupted headers reached the half of the program that prints and
+none reached the half that writes files. Each of the 73 is extracted by both
+programs now and the two trees compared with `diff -r --no-dereference`, with
+both sides counted first, because a diff over two empty directories is clean
+and that defect has already been found seven times in this repository. It
+found nothing: 73 extractions, no divergence, which is a result and not a
+reassurance. Nor is the leg a decoration, since dropping the last byte of
+every extracted member makes it name the mutants it saw it on; but six other
+legs catch that same plant, so what this one adds is the corpus rather than a
+failure mode nothing else could reach. Asserting no crash alone was thin for a
 corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an

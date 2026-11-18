@@ -1423,12 +1423,22 @@ refute "GNU tar also rejects sp_short (oracle sanity)" \
 # bounds below are there because a corpus that is all-rejected or
 # all-accepted agrees with the oracle while exercising one branch.
 if python3 - "$TMP" "$TARX" "$GNUTAR" >"$TMP/mut.out" 2>&1 <<'PY'
-import random, subprocess, sys
+import os, random, shutil, subprocess, sys
 tmp, tarx, gnutar = sys.argv[1], sys.argv[2], sys.argv[3]
 base = bytearray(open(tmp + '/x.tar', 'rb').read())
 random.seed(1)
 crashed, diverged, verdict = [], [], {}
 listdiff, mute, listed = [], [], 0
+xdiff, xmute, extracted = [], [], 0
+
+def unpack(prog, arc, dest):
+    shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(dest)
+    rc = subprocess.run([prog, '-xf', '-', '-C', dest], input=arc,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL).returncode
+    n = sum(len(ds) + len(fs) for _, ds, fs in os.walk(dest))
+    return rc, n
 for i in range(1000):
     m = bytearray(base)
     for _ in range(random.randint(1, 4)):
@@ -1458,6 +1468,25 @@ for i in range(1000):
             open('%s/mut-listdiff-%d.tar' % (tmp, i), 'wb').write(b)
         else:
             listed += 1
+        # and the same again for -x, which this sweep had never run at all.
+        # Listing a header right and then writing the wrong bytes out of it
+        # is a whole half of the program, and the corpus that reaches the
+        # parser was reaching only the half that prints.
+        rca, na = unpack(tarx, b, tmp + '/mutx/a')
+        rcg, ng = unpack(gnutar, b, tmp + '/mutx/g')
+        if ng == 0 or na == 0:
+            # diff over two empty directories is clean, which is the defect
+            # this repository has already found seven times over.
+            xmute.append((i, na, ng))
+        elif (rca == 0) != (rcg == 0) or subprocess.run(
+                ['diff', '-r', '--no-dereference',
+                 tmp + '/mutx/g', tmp + '/mutx/a'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL).returncode != 0:
+            xdiff.append((i, rca, rcg, na, ng))
+            open('%s/mut-xdiff-%d.tar' % (tmp, i), 'wb').write(b)
+        else:
+            extracted += 1
 assert not crashed, 'crashed: %r' % crashed[:5]
 assert not diverged, ('tarx and GNU tar disagree on accept/reject: %r '
                       '(mutant number, tarx rc, tar rc)' % diverged[:5])
@@ -1465,13 +1494,23 @@ assert not mute, ('an accepted mutant listed nothing, so nothing was '
                   'compared: %r (mutant, tarx bytes, tar bytes)' % mute[:5])
 assert not listdiff, ('both read it and they list it differently: %r'
                       % listdiff[:5])
+assert not xmute, ('an accepted mutant extracted to nothing, so nothing was '
+                   'compared: %r (mutant, tarx entries, tar entries)'
+                   % xmute[:5])
+assert not xdiff, ('both read it and they extract it differently: %r '
+                   '(mutant, tarx rc, tar rc, tarx entries, tar entries)'
+                   % xdiff[:5])
 assert verdict.get((True, True), 0) > 20, 'nothing was accepted: %r' % verdict
 assert verdict.get((False, False), 0) > 500, 'nothing was rejected: %r' % verdict
 # Every accept, not most of them: a listing comparison that silently stopped
 # running for half the corpus would leave both counts above satisfied.
 assert listed == verdict[(True, True)], ('%d listings compared, %d accepted'
                                          % (listed, verdict[(True, True)]))
-print('%d accepted by both, all %d listings byte-identical' % (listed, listed))
+assert extracted == listed, ('%d trees compared, %d accepted'
+                             % (extracted, listed))
+shutil.rmtree(tmp + '/mutx', ignore_errors=True)
+print('%d accepted by both; %d listings and %d extracted trees identical'
+      % (listed, listed, extracted))
 PY
 then
 	ok "1000 mutated archives: no crash, and GNU tar's verdict on every one"
