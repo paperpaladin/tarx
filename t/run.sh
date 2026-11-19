@@ -582,9 +582,9 @@ bad_pax() {
 	"$TARX" -tvf "$ar" >"$TMP/bp.tarx" 2>/dev/null; x=$?
 	if [ "$g" -ne 0 ] && [ "$x" -ne 0 ] && [ -s "$TMP/bp.gnu" ] &&
 	   diff -q "$TMP/bp.gnu" "$TMP/bp.tarx" >/dev/null; then
-		ok "bad pax record[$tag]: both refuse it and list the fixed field"
+		ok "bad pax record[$tag]: both refuse it and list the same members"
 	else
-		no "bad pax record[$tag]: both refuse it and list the fixed field (GNU tar rc=$g $(wc -l <"$TMP/bp.gnu") lines, tarx rc=$x $(wc -l <"$TMP/bp.tarx") lines)"
+		no "bad pax record[$tag]: both refuse it and list the same members (GNU tar rc=$g $(wc -l <"$TMP/bp.gnu") lines, tarx rc=$x $(wc -l <"$TMP/bp.tarx") lines)"
 	fi
 	rm -f "$TMP/bp.gnu" "$TMP/bp.tarx"
 }
@@ -1023,6 +1023,75 @@ assert "sparse: GNU -> tarx -> GNU is byte-identical" \
 	cmp "$TMP/sparse/holes" "$TMP/sp-hop-out/holes"
 rm -rf "$TMP/sp-hop" "$TMP/sp-hop-out" "$TMP/sp-hop.tar" "$TMP/sparse" \
 	"$TMP/sparsefmt.py"
+
+# ===================================================================== #
+# 6f. the framing of a pax record, which is not the same as its value    #
+# ===================================================================== #
+# The six bad-record cases above are all well-framed records holding a value
+# GNU tar will not have.  The framing itself was unchecked, and tarx read
+# nine shapes of it that GNU tar refuses outright: no length, a length out of
+# range, no blank after the length, no equal sign, and no newline at the end.
+# The last of those lost data rather than a verdict, since tarx took the
+# declared length on trust and dropped the byte it assumed was a newline, so
+# "path=renamed" listed as "rename".
+#
+# Three well-framed cases go in the same table, because GNU tar is lenient
+# about what follows the last record and a fix that refused padding would
+# have broken every posix archive: a run of spaces and NULs there is skipped.
+# They are the control, and without them a reader that refused every
+# extended header would satisfy the nine.
+python3 - "$TMP" <<'PFPY'
+import sys
+tmp = sys.argv[1]
+
+def hdr(name, typ, size):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+# A valid record first in every case, so the member HAS a name out of the
+# records and the comparison can see a reader that throws them away.
+good = b'16 path=renamed\n'
+cases = [
+    ('ok-nothing',   good),
+    ('ok-nul-pad',   good + b'\0' * 10),
+    ('ok-one-space', good + b' '),
+    ('no-length',    good + b'junk'),
+    ('lone-digit',   good + b'5'),
+    ('digit-blank',  good + b'5 '),
+    ('no-newline',   good + b'15 path=renamed'),
+    ('no-blank',     good + b'16path=x\n'),
+    ('no-equals',    good + b'10 pathxxx\n'),
+    ('length-long',  good + b'99 path=x\n'),
+    ('length-zero',  good + b'0 path=x\n'),
+    ('length-one',   good + b'1 path=x\n'),
+]
+for tag, recs in cases:
+    out = (hdr('PaxHeaders/x', 'x', len(recs)) + recs
+           + b'\0' * (-len(recs) % 512)
+           + hdr('orig', '0', 6) + b'hello\n' + b'\0' * 506)
+    open('%s/pf-%s.tar' % (tmp, tag), 'wb').write(out + b'\0' * 1024)
+PFPY
+for tag in ok-nothing ok-nul-pad ok-one-space; do
+	same_tv "pax framing[$tag]: well framed, both read it" "$TMP/pf-$tag.tar"
+done
+for tag in no-length lone-digit digit-blank no-newline no-blank no-equals \
+	   length-long length-zero length-one; do
+	bad_pax "framing-$tag" "$TMP/pf-$tag.tar"
+done
+rm -f "$TMP"/pf-*.tar
 
 # ===================================================================== #
 # 7. SECURITY: path traversal must be REFUSED, not sanitised            #
@@ -1825,7 +1894,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=226
+want=238
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The

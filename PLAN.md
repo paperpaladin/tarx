@@ -235,6 +235,21 @@ Ranked, strongest first.
       that field would otherwise produce. Reverting the record-wins rule
       turns three listings red and removing the empty-name fallback turns
       seven.
+      found later: the framing of a record was never checked against the
+      oracle, only the values inside one. GNU tar refuses nine shapes of
+      malformed framing that tarx read without a word: no length, a length
+      out of range, no blank after the length, no equal sign, and no newline
+      at the end of the record. The last lost data rather than a verdict,
+      because tarx took the declared length on trust and dropped the byte it
+      assumed was a newline, so a record saying 15 where its bytes run to 16
+      listed "path=renamed" as "rename". The records before the bad one stay
+      applied, measured, since discarding the whole header is the other
+      plausible reading and GNU tar does not do it. 12 checks: the nine
+      against GNU tar's refusal and its listing, and three well-framed
+      controls, because GNU tar skips a run of spaces and NULs after the last
+      record and a fix that refused padding would have broken every posix
+      archive. Found by pointing the mutation sweep at the pax record block,
+      which 1000 random flips over 28 KiB had reached 14 times.
       the table: there is a dispatch chain and not a {name, type, slot}
       table, deliberately. The nine keywords land in four different kinds
       of destination (two strings taken by ownership, two more, a size, a

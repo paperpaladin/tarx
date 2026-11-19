@@ -1041,7 +1041,25 @@ static int pax_int(const char *v, int64_t *out, int frac_ok)
 }
 
 /* Parse "<len> <key>=<value>\n" records.  `len` includes itself, so a record
- * can claim a length that runs off the end of the buffer -- check every step. */
+ * can claim a length that runs off the end of the buffer -- check every step.
+ *
+ * A framing error is a refusal, not a silent stop.  Each of the checks below
+ * used to `return`, keeping whatever had been parsed and exiting 0, and GNU
+ * tar reports "Malformed extended header" and exits 2 for every one of them:
+ * nine shapes measured against tar 1.35, all nine readable to tarx.  It also
+ * had no check that a record ENDS in a newline, and that one lost data rather
+ * than a verdict: a record saying 15 where its bytes are 16 long made
+ * "path=renamed" into "rename", a path one byte short with nothing said.
+ *
+ * What GNU tar does with the records BEFORE the bad one is apply them, so the
+ * listing still shows a name an earlier path= record set, and only the exit
+ * status says the header was broken.  Measured, because discarding the whole
+ * header is the other plausible reading and it is the wrong one.
+ *
+ * The padding rule is measured too: a run of spaces and NULs after the last
+ * record is padding and skipped without complaint, anything else there is a
+ * missing length.  Found by pointing the mutation sweep at the one block it
+ * had only ever hit by chance, 14 times in 1000 flips over 28 KiB. */
 static void parse_pax(const char *buf, size_t n, struct pax *px,
 		      struct smap *sp)
 {
@@ -1049,21 +1067,30 @@ static void parse_pax(const char *buf, size_t n, struct pax *px,
 	uint64_t pend_off = 0;
 	int pend = 0;
 	while (i < n) {
+		/* Spaces and NULs between the records are padding. */
+		while (i < n && (buf[i] == ' ' || buf[i] == '\0'))
+			i++;
+		if (i == n)
+			break;
 		size_t start = i, len = 0;
 		while (i < n && buf[i] >= '0' && buf[i] <= '9') {
 			if (len > PAX_MAX)
-				return;
+				goto malformed;
 			len = len * 10 + (size_t)(buf[i++] - '0');
 		}
-		if (i == start || i >= n || buf[i] != ' ')
-			return;	/* malformed: stop, keep what we have */
-		i++;
+		if (i == start)
+			goto malformed;	/* no length */
 		if (len < i - start + 1 || start + len > n)
-			return;
+			goto malformed;	/* a length out of range */
+		if (buf[i] != ' ')
+			goto malformed;	/* no blank after the length */
+		i++;
 		size_t end = start + len;	/* points just past the '\n' */
 		const char *eq = memchr(buf + i, '=', end - i);
 		if (!eq)
-			return;
+			goto malformed;	/* no equal sign */
+		if (buf[end - 1] != '\n')
+			goto malformed;	/* the record does not end in one */
 		size_t klen = (size_t)(eq - (buf + i));
 		const char *v = eq + 1;
 		size_t vlen = end - 1 - (size_t)(v - buf);	/* drop trailing \n */
@@ -1187,6 +1214,12 @@ static void parse_pax(const char *buf, size_t n, struct pax *px,
 #undef KEY
 		i = end;
 	}
+	return;
+malformed:
+	/* The records already applied stay applied, which is what GNU tar
+	 * does; the nonzero exit is the whole of the difference. */
+	warn_("malformed pax extended header record");
+	failures++;
 }
 
 /* Read `size` bytes of member data plus its block padding into a buffer. */
