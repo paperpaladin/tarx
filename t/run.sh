@@ -1500,6 +1500,46 @@ crashed, diverged, verdict = [], [], {}
 listdiff, mute, listed = [], [], 0
 xdiff, xmute, extracted = [], [], 0
 
+# Which 512-byte block each offset falls in, read off the base archive.  The
+# two assertions at the bottom of this sweep used to be "more than 20
+# accepted" and "more than 500 rejected", 73 and 927 measured, and a bound
+# like that says nothing about WHICH mutants went which way: a corpus whose
+# flips had all landed in file data satisfies both.  The class a mutant falls
+# in decides the verdict, and that is a property rather than a count.
+hdr_blk, pax_blk = set(), set()
+off = 0
+while off + 512 <= len(base):
+    h = base[off:off + 512]
+    if h == bytearray(512):
+        break
+    hdr_blk.add(off // 512)
+    sz = int(bytes(h[124:135]).split(b'\0')[0].strip() or b'0', 8)
+    n = (sz + 511) // 512
+    if chr(h[156]) == 'x':
+        pax_blk.update(range(off // 512 + 1, off // 512 + 1 + n))
+    off += 512 + n * 512
+trail_blk = set(range(off // 512, len(base) // 512))
+
+
+def klass(ch):
+    # Byte 155 of a header is the one past the NUL that ends the checksum
+    # field.  Neither reader looks at it and it is not in the sum, so
+    # changing it is readable: measured, and so is its neighbour, since
+    # changing the NUL at 154 instead makes both refuse.  Mutant 778 of this
+    # corpus is that byte, and it is the one that found get_num refusing
+    # archives GNU tar reads.
+    if any(p // 512 in hdr_blk and p % 512 != 155 for p in ch):
+        return 'header'
+    if any(p // 512 in trail_blk for p in ch):
+        return 'trailer'
+    # File data, a pax record block, the checksum slack byte, or a flip that
+    # happened to write back the byte that was already there.
+    return 'payload'
+
+
+klasses = {}
+wrongway = []
+
 def unpack(prog, arc, dest):
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest)
@@ -1510,9 +1550,15 @@ def unpack(prog, arc, dest):
     return rc, n
 for i in range(1000):
     m = bytearray(base)
+    changed = set()
     for _ in range(random.randint(1, 4)):
-        m[random.randrange(len(m))] = random.randrange(256)
+        v = random.randrange(256)
+        at = random.randrange(len(m))
+        if m[at] != v:
+            changed.add(at)
+        m[at] = v
     b = bytes(m)
+    k = klass(changed)
 
     def run(prog):
         return subprocess.run([prog, '-tvf', '-'], input=b,
@@ -1524,6 +1570,11 @@ for i in range(1000):
         crashed.append((i, a))
     ka, kg = a == 0, g == 0
     verdict[(ka, kg)] = verdict.get((ka, kg), 0) + 1
+    klasses[(k, kg)] = klasses.get((k, kg), 0) + 1
+    if k == 'header' and kg:
+        wrongway.append((i, sorted(changed), 'header byte changed and read'))
+    if k == 'payload' and not kg:
+        wrongway.append((i, sorted(changed), 'payload only and refused'))
     if ka != kg:
         diverged.append((i, a, g))
         open('%s/mut-diverged-%d.tar' % (tmp, i), 'wb').write(b)
@@ -1569,8 +1620,14 @@ assert not xmute, ('an accepted mutant extracted to nothing, so nothing was '
 assert not xdiff, ('both read it and they extract it differently: %r '
                    '(mutant, tarx rc, tar rc, tarx entries, tar entries)'
                    % xdiff[:5])
-assert verdict.get((True, True), 0) > 20, 'nothing was accepted: %r' % verdict
-assert verdict.get((False, False), 0) > 500, 'nothing was rejected: %r' % verdict
+# The classes, in place of the two counts that used to be here.  A trailer
+# block goes both ways (GNU tar reads an archive whose SECOND zero block is
+# dirty and refuses one whose first is), so that class is reported and not
+# asserted.
+assert not wrongway, ('a mutant went the way its class does not: %r'
+                      % wrongway[:5])
+assert klasses.get(('header', False)) and klasses.get(('payload', True)), (
+    'the corpus no longer holds both directions: %r' % klasses)
 # Every accept, not most of them: a listing comparison that silently stopped
 # running for half the corpus would leave both counts above satisfied.
 assert listed == verdict[(True, True)], ('%d listings compared, %d accepted'
@@ -1578,8 +1635,8 @@ assert listed == verdict[(True, True)], ('%d listings compared, %d accepted'
 assert extracted == listed, ('%d trees compared, %d accepted'
                              % (extracted, listed))
 shutil.rmtree(tmp + '/mutx', ignore_errors=True)
-print('%d accepted by both; %d listings and %d extracted trees identical'
-      % (listed, listed, extracted))
+print('%d accepted by both; %d listings and %d extracted trees identical; '
+      'by class %r' % (listed, listed, extracted, sorted(klasses.items())))
 PY
 then
 	ok "1000 mutated archives: no crash, and GNU tar's verdict on every one"

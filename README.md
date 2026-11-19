@@ -597,6 +597,24 @@ loses the end of the archive; of the 73 accepts, 64 land only in file data
 and 7 in a trailing zero block, which GNU tar tolerates. (This said 940 and
 60, measured against a fixture tree that has since grown two members.)
 
+Which mutant goes which way is a property rather than a count, and that is
+what the sweep asserts now. The two assertions used to be "more than 20
+accepted" and "more than 500 rejected", 73 and 927 measured, which says
+nothing about WHICH flips went where: a corpus whose flips had all landed in
+file data satisfies both. Each mutant is classified by the block its changed
+bytes fall in, and every mutant that really changes a byte of one of the 42
+member header blocks has to be refused by both readers, every mutant whose
+changes are all in member payload has to be read by both. The one exception
+is written down: byte 155 of a header is the one past the NUL that ends the
+checksum field, neither reader looks at it and it is not in the sum, so
+changing it is readable, and changing its neighbour at 154 instead is refused
+by both. That byte is mutant 778, the one that found `get_num`. Writing 154
+in place of 155 makes the assertion name 778 and two others; the counts it
+replaced report 216 passed, 0 failed with the same edit. A trailer block goes
+both ways, 8 refused and 7 read, since GNU tar reads an archive whose second
+zero block is dirty and refuses one whose first is, so that class is reported
+and not asserted.
+
 Those 73 were accepts nobody read. The verdict comparison asked only whether
 both programs exited 0, so a mutant both of them list differently counted as
 agreement, and two of the 73 did: a flipped byte inside a member name and
