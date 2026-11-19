@@ -1611,7 +1611,24 @@ def unpack(prog, arc, dest):
                         open(q, 'rb').read() if os.path.isfile(q) else None))
     return rc, sorted(out)
 
+# What GNU tar does with each form, measured against tar 1.35 and written
+# down.  This was `accepted >= 8 and refused >= 6`, which is a count over a
+# bound and not a statement about the forms: 23 against 8 and 13 against 6 is
+# slack enough to hide a builder that had stopped varying the field, since
+# eighteen identical copies of a readable header satisfy it.  A form moving
+# from one side to the other is now named.
+REFUSED = set(
+    ['size %d, size: junk where the terminator belongs' % sz
+     for sz in (0, 12)]
+    + ['size %d, %s: nothing but blanks' % (sz, f)
+       for sz in (0, 12)
+       for f in ('mode', 'uid', 'gid', 'size', 'mtime')]
+    # An all-NUL size field reads as zero, which is the truth in the first
+    # table and a desynchronised stream in the second.
+    + ['size 12, size: all NUL'])
+
 bad, accepted, refused, compared, unpacked = [], 0, 0, 0, 0
+saw_refused = set()
 for what, arc in forms:
     ra, outa = listing(tarx, arc)
     rg, outg = listing(gnutar, arc)
@@ -1644,11 +1661,18 @@ for what, arc in forms:
         accepted += 1
     else:
         refused += 1
+        saw_refused.add(what)
 shutil.rmtree(tmp + '/numx', ignore_errors=True)
 assert not bad, '; '.join(bad)
 # A table GNU tar refuses outright, or reads outright, agrees with the oracle
-# while testing one branch.  Both outcomes have to be in it.
-assert accepted >= 8 and refused >= 6, 'lopsided table: %d read, %d refused' % (accepted, refused)
+# while testing one branch.  Both outcomes are in it by construction now,
+# because which form falls on which side is written down rather than counted.
+assert saw_refused == REFUSED, (
+    'GNU tar refuses a different set of forms than the one written down. '
+    'It now refuses %r and reads %r, against the list measured from tar '
+    '1.35.  A different tar is a reason to re-measure; the same tar is a '
+    'table that has stopped varying the field.'
+    % (sorted(saw_refused - REFUSED), sorted(REFUSED - saw_refused)))
 # Every form GNU tar read, not most of them.
 assert compared == accepted and unpacked == accepted, (
     '%d read, %d listings compared, %d trees compared'

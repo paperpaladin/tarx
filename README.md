@@ -314,8 +314,14 @@ a tarx-only round trip:
 
    Both are pinned by a table of field forms whose expected answer is
    whatever GNU tar does with it. The table has to hold both outcomes, and
-   asserts that it does, because a table GNU tar refuses outright would agree
-   with the oracle while exercising one branch.
+   the way it used to assert that was `accepted >= 8 and refused >= 6`: a
+   count over a bound, with 23 against 8 and 13 against 6 of slack in it.
+   Which form GNU tar refuses is written down per form now, and the two are
+   not interchangeable. Editing one form's size field so that it stops being
+   the junk-terminator case and becomes an ordinary readable header is the
+   defect the bound was there to catch, and it is invisible to it: with that
+   edit planted the bound reports 216 passed, 0 failed, and the written-down
+   list names both halves of the form it lost.
 
    It also inherited the mutation sweep's defect along with its idea. The
    verdict was the whole comparison, so the forms GNU tar READS went past
