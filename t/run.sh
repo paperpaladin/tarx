@@ -1812,6 +1812,98 @@ else
 	no "numeric field forms: $(tail -c 500 "$TMP/num.out" | tr '\n' ' ')"
 fi
 # ===================================================================== #
+# 8c. every byte of a small archive, one at a time                       #
+# ===================================================================== #
+# The 1000-flip sweep above covers 3.5 per cent of its archive, and with a
+# fixed seed it is the SAME 3.5 per cent however often it runs: the other
+# 96.5 per cent is not sampled rarely, it is never sampled.  That is how nine
+# malformed pax framings stayed readable with a thousand mutants going past
+# them every run -- the six bytes of the record block that expose them were
+# reached 0 times, where the whole block was reached 14.
+#
+# So a second corpus, small enough to be exhaustive: an archive of a pax
+# extended header, its records, one ordinary member and the two zero blocks,
+# with every one of its 3072 bytes flipped once.  Complete coverage of a
+# small archive beats a sample of a large one, and this is the sweep that
+# found the framing bug.
+#
+# It stops after five divergences rather than collecting them all, so the
+# section-9 child runs, where every mutant diverges by construction, cost
+# nothing instead of five seconds each.
+if python3 - "$TARX" "$GNUTAR" >"$TMP/exh.out" 2>&1 <<'PYEXH'
+import subprocess, sys
+tarx, gnutar = sys.argv[1], sys.argv[2]
+
+
+def hdr(name, typ, size):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+recs = b'16 path=renamed\n'
+base = (hdr('PaxHeaders/x', 'x', len(recs)) + recs + b'\0' * (512 - len(recs))
+        + hdr('orig', '0', 6) + b'hello\n' + b'\0' * 506 + b'\0' * 1024)
+assert len(base) == 6 * 512, len(base)
+
+
+def run(prog, arc):
+    r = subprocess.run([prog, '-tvf', '-'], input=arc, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL)
+    return r.returncode, r.stdout
+
+
+# The unmutated archive first: both have to read it and agree, or every
+# comparison below is against a baseline that was already broken.
+z0, o0 = run(tarx, base)
+z1, o1 = run(gnutar, base)
+assert z0 == 0 and z1 == 0 and o0 and o0 == o1, (
+    'the unmutated archive already disagrees: %r %r %r %r' % (z0, z1, o0, o1))
+
+div, crashed, verdict = [], [], {}
+for off in range(len(base)):
+    m = bytearray(base)
+    m[off] ^= 0x5a
+    arc = bytes(m)
+    ra, outa = run(tarx, arc)
+    rg, outg = run(gnutar, arc)
+    if ra < 0 or ra >= 128:
+        crashed.append((off, ra))
+    ka, kg = ra == 0, rg == 0
+    verdict[(ka, kg)] = verdict.get((ka, kg), 0) + 1
+    if ka != kg:
+        div.append((off, off // 512, off % 512, 'tarx %s, GNU tar %s'
+                    % ('read' if ka else 'refused',
+                       'read' if kg else 'refused')))
+    elif ka and outa != outg:
+        div.append((off, off // 512, off % 512, 'both read it: %r against %r'
+                    % (outg, outa)))
+    if len(div) >= 5:
+        break
+assert not crashed, 'crashed: %r' % crashed[:5]
+assert not div, ('%r (offset, block, byte, what)' % div)
+assert verdict.get((True, True), 0) > 0 and verdict.get((False, False), 0) > 0, (
+    'one outcome only, so one branch: %r' % verdict)
+print('%d single-byte mutants: %r' % (len(base), sorted(verdict.items())))
+PYEXH
+then
+	ok "every byte of a small pax archive, flipped one at a time"
+else
+	no "every byte of a small pax archive, flipped one at a time: $(tail -c 400 "$TMP/exh.out" | tr '\n' ' ')"
+fi
+# ===================================================================== #
 # 9. the harness tested the way the code is                              #
 # ===================================================================== #
 # Can this suite tell "GNU tar agreed" from "GNU tar said nothing"?  It could
@@ -1951,7 +2043,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=238
+want=239
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
