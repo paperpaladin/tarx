@@ -2071,20 +2071,109 @@ ORACLEFREE
 	# satisfied by every exit status under 128, which is why they now have
 	# GNU tar's verdict beside them.
 	#
-	# A ceiling rather than a list, printed beside itself: a new check
-	# that a do-nothing tarx satisfies pushes it up, and nothing else in
-	# here can see that.  Bump it only after reading what was added.
+	# This was a ceiling of 76 with a floor of 100 beneath it, and the
+	# question it is asking is WHICH 76.  Same repair as the oracle-free
+	# list above, one gate along: the names are written down and the set
+	# has to match.  A new check that a do-nothing tarx satisfies is then
+	# named rather than counted, and so is one that stops being satisfied.
+	#
+	# Thirty-five of these are not on the oracle-free list above, which is
+	# the shape worth seeing: they are the "(oracle sanity)" claims, which
+	# are about what GNU tar put in the fixture and involve tarx nowhere,
+	# plus the asserts that read only an exit status, plus the two absence
+	# checks for the archives GNU tar -P built.  Each sits beside a
+	# comparison that goes red.  Three of them are the malformed cases
+	# reading rc=0 where the real tarx reads rc=2, which is why the exit
+	# status is in the check name.
 	printf '#!/bin/sh\nexit 0\n' >"$TMP/stub/tarx"
 	chmod +x "$TMP/stub/tarx"
 	TARX_SELFTEST=1 TARX_SKIP_BIG=1 TARX="$TMP/stub/tarx" \
 		"$HERE/run.sh" >"$TMP/mutex.out" 2>&1
-	mx_pass=$(sed -n 's/^\([0-9]*\) passed, [0-9]* failed$/\1/p' "$TMP/mutex.out")
-	mx_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/mutex.out")
-	if [ "${mx_fail:-0}" -ge 100 ] && [ -n "$mx_pass" ] &&
-	   [ "$mx_pass" -le 76 ]; then
-		ok "a tarx that does nothing satisfies no more of this suite than it did"
+	sed -n 's/^ok   //p' "$TMP/mutex.out" | sort >"$TMP/mutex.passed"
+	sort >"$TMP/mutex.allowed" <<'MUTEXOK'
+fifteen hostile archives, no more and no fewer
+GNU(gnu)->tarx: extract succeeds
+GNU(gnu)->tarx: list succeeds
+GNU(oldgnu)->tarx: extract succeeds
+GNU(oldgnu)->tarx: list succeeds
+GNU(posix)->tarx: extract succeeds
+GNU(posix)->tarx: list succeeds
+GNU tar also rejects sp_short (oracle sanity)
+GNU tar -P really stored an absolute path (oracle sanity)
+GNU tar -P really stored '../escape' (oracle sanity)
+GNU tar really wrote gnu (oracle sanity)
+GNU tar really wrote oldgnu (oracle sanity)
+GNU tar really wrote pax0.0 (oracle sanity)
+GNU tar really wrote pax0.1 (oracle sanity)
+GNU tar really wrote pax1.0 (oracle sanity)
+GNU tar's own listing of that table holds the escapes (oracle sanity)
+GNU tar writes a non-empty --format=ustar archive of the splittable tree
+GNU tar wrote mtime= records and zeroed the fixed field
+GNU tar wrote uid=/gid= records and zeroed the fixed fields
+GNU tar wrote uname=/gname= records and truncated the fixed fields
+GNU(ustar)->tarx: extract succeeds
+malformed[random]: exits cleanly (rc=0), no signal
+malformed[trunc_hdr]: exits cleanly (rc=0), no signal
+malformed[trunc_mid]: exits cleanly (rc=0), no signal
+malformed[zero]: exits cleanly (rc=0), no signal
+pax mtime=: tarx extracts it
+pax size=: tarx extracts it
+pre-existing symlink in dest is not written through
+refuse[absolute]: nothing written beside the destination
+refuse[absolute]: payload never written
+refuse[abs_prefix]: nothing written beside the destination
+refuse[abs_prefix]: payload never written
+refuse[dotdot_deep]: nothing written beside the destination
+refuse[dotdot_deep]: payload never written
+refuse[dotdot]: nothing written beside the destination
+refuse[dotdot]: payload never written
+refuse[gnu_absolute_real]: nothing written beside the destination
+refuse[gnu_absolute_real]: payload never written
+refuse[gnu_dotdot]: nothing written beside the destination
+refuse[gnu_dotdot]: payload never written
+refuse[gnu_dotdot_real]: nothing written beside the destination
+refuse[gnu_dotdot_real]: payload never written
+refuse[hardesc]: nothing written beside the destination
+refuse[hardesc]: payload never written
+refuse[mixed]: nothing written beside the destination
+refuse[mixed]: payload never written
+refuse[pax_abs]: nothing written beside the destination
+refuse[pax_abs]: payload never written
+refuse[pax_dotdot]: nothing written beside the destination
+refuse[pax_dotdot]: payload never written
+refuse[symabs]: nothing written beside the destination
+refuse[symabs]: payload never written
+refuse[symdeep]: nothing written beside the destination
+refuse[symdeep]: payload never written
+refuse[symesc]: nothing written beside the destination
+refuse[symesc]: payload never written
+refuse[via_symlink]: nothing written beside the destination
+refuse[via_symlink]: payload never written
+setuid bit is not restored from an archive
+sparse fixture really is sparse (8192 blocks for 10485760 bytes)
+sparse[gnu]: tarx -x succeeds
+sparse[oldgnu]: tarx -x succeeds
+sparse[pax0.0]: tarx -x succeeds
+sparse[pax0.1]: tarx -x succeeds
+sparse[pax1.0]: tarx -x succeeds
+sparse: tarx reads the member for the three-hop
+tarx -c exits 0
+tarx -c is silent on stderr
+tarx->GNU->tarx triple hop extracts
+tarx->tarx round trip extracts
+the absolute-path canary /tmp/escape was never created
+the absolute-path canary /tmp/tarx-should-never-write-this was never created
+the escape detector finds a payload that IS there
+the fixture tree has all 40 members
+the mtime fixture is outside the fixed field's range
+the stray detector finds a file beside the destination
+MUTEXOK
+	mx_extra=$(comm -13 "$TMP/mutex.allowed" "$TMP/mutex.passed" | tr '\n' ';')
+	mx_gone=$(comm -23 "$TMP/mutex.allowed" "$TMP/mutex.passed" | tr '\n' ';')
+	if [ -z "$mx_extra" ] && [ -z "$mx_gone" ]; then
+		ok "a tarx that does nothing satisfies exactly the checks it did"
 	else
-		no "a tarx that does nothing satisfies no more of this suite than it did (${mx_pass:-no} passed, ceiling 76; ${mx_fail:-no} failed, floor 100)"
+		no "a tarx that does nothing satisfies exactly the checks it did (newly satisfied: $mx_extra; no longer: $mx_gone)"
 	fi
 
 	# The 9 GiB block is skipped on a machine without 10 GiB free, and the
