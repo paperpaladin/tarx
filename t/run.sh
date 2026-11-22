@@ -1928,23 +1928,107 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	stub_rc=$?
 	# That child is this whole file run again, so its verdict is the only
 	# thing in here that tests the reporting path -- and it was dropped on
-	# the floor.  Three one-line edits to this file each left the suite
-	# saying "179 passed, 0 failed": no() not incrementing fail, the last
-	# line's `[ "$fail" -eq 0 ]` replaced by true, and eq() always taking
-	# the true branch.  The child goes green under all three too, so
-	# requiring it to be red BY COUNT kills the first two, and requiring
-	# the vacuity list below to be empty kills the third, since with eq()
-	# stuck true the child passes 21 claims about a mute oracle.  All of it
-	# reported by a direct exit rather than a no(), because a failure
-	# counter that has been deleted cannot report itself, and a comparator
-	# that always agrees cannot report that it does.
-	# Measured on the clean tree: the child reports 70 passed, 115 failed.
+	# the floor.  Four one-line edits to this file each left the suite
+	# reporting a full green count: no() not incrementing fail, the last
+	# line's `[ "$fail" -eq 0 ]` replaced by true, eq() always taking the
+	# true branch, and same() degraded back to eq().  Reported by a direct
+	# exit rather than a no(), because a failure counter that has been
+	# deleted cannot report itself, and a comparator that always agrees
+	# cannot report that it does.
+	#
+	# WHICH checks may survive a mute oracle is written down below, and
+	# that list is what kills all four: the first two make the child exit
+	# 0, and the other two put names into it that are not on the list.
+	# It replaces two things.  A floor on the child's failure count, 50
+	# against a measured 153, which is a bound where the question is which
+	# checks went red.  And `grep -E 'GNU|oracle sanity|sparse\['` over
+	# THIS run's own passed list, which is a required list read off the
+	# subject's own output: a check resting on GNU tar whose name does not
+	# happen to mention it was exempt, and nothing in here could say how
+	# many of those there were.  Writing the other 72 down answers it:
+	# none, measured, every one of them an absence, an exit status, a fact
+	# about the fixture, or a tarx-to-tarx round trip.  A name added here
+	# is a claim that the check does not read the oracle, so read it before
+	# adding one.
 	stub_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/stub.out")
 	sed -n 's/^ok   //p' "$TMP/stub.out" | sort >"$TMP/stub.passed"
-	sort -u "$TMP/passed.list" | grep -E 'GNU|oracle sanity|sparse\[' \
-		>"$TMP/oracle.claims"
-	vacuous=$(comm -12 "$TMP/oracle.claims" "$TMP/stub.passed" | tr '\n' ';')
-	if [ "$stub_rc" -eq 0 ] || [ "${stub_fail:-0}" -lt 50 ]; then
+	sort >"$TMP/oracle.free" <<'ORACLEFREE'
+archive ends with two 512-byte zero blocks
+fifteen hostile archives, no more and no fewer
+long paths use the right encodings
+malformed[random]: exits cleanly (rc=2), no signal
+malformed[sp_overclaim]: no data written past the stored size
+malformed[sp_overclaim]: refused cleanly (rc=2), no signal
+malformed[sp_short]: refused cleanly (rc=2), no signal
+malformed[sp_trunc]: refused cleanly (rc=2), no signal
+malformed[trunc_hdr]: exits cleanly (rc=2), no signal
+malformed[trunc_mid]: exits cleanly (rc=0), no signal
+malformed[zero]: exits cleanly (rc=2), no signal
+mixed archive: safe member after the bad one extracted
+mixed archive: safe member before the bad one extracted
+names that only look hostile are extracted, not refused
+pax size=: tarx extracts it
+pre-existing symlink case still refuses loudly
+pre-existing symlink in dest is not written through
+refuse[absolute]: nonzero exit and a REFUSING message
+refuse[absolute]: nothing written beside the destination
+refuse[absolute]: payload never written
+refuse[abs_prefix]: nonzero exit and a REFUSING message
+refuse[abs_prefix]: nothing written beside the destination
+refuse[abs_prefix]: payload never written
+refuse[dotdot_deep]: nonzero exit and a REFUSING message
+refuse[dotdot_deep]: nothing written beside the destination
+refuse[dotdot_deep]: payload never written
+refuse[dotdot]: nonzero exit and a REFUSING message
+refuse[dotdot]: nothing written beside the destination
+refuse[dotdot]: payload never written
+refuse[gnu_dotdot]: nonzero exit and a REFUSING message
+refuse[gnu_dotdot]: nothing written beside the destination
+refuse[gnu_dotdot]: payload never written
+refuse[hardesc]: nonzero exit and a REFUSING message
+refuse[hardesc]: nothing written beside the destination
+refuse[hardesc]: payload never written
+refuse[mixed]: nonzero exit and a REFUSING message
+refuse[mixed]: nothing written beside the destination
+refuse[mixed]: payload never written
+refuse[pax_abs]: nonzero exit and a REFUSING message
+refuse[pax_abs]: nothing written beside the destination
+refuse[pax_abs]: payload never written
+refuse[pax_dotdot]: nonzero exit and a REFUSING message
+refuse[pax_dotdot]: nothing written beside the destination
+refuse[pax_dotdot]: payload never written
+refuse[symabs]: nonzero exit and a REFUSING message
+refuse[symabs]: nothing written beside the destination
+refuse[symabs]: payload never written
+refuse[symdeep]: nonzero exit and a REFUSING message
+refuse[symdeep]: nothing written beside the destination
+refuse[symdeep]: payload never written
+refuse[symesc]: nonzero exit and a REFUSING message
+refuse[symesc]: nothing written beside the destination
+refuse[symesc]: payload never written
+refuse[via_symlink]: nonzero exit and a REFUSING message
+refuse[via_symlink]: nothing written beside the destination
+refuse[via_symlink]: payload never written
+setuid bit is not restored from an archive
+sparse fixture really is sparse (8192 blocks for 10485760 bytes)
+tarx -c exits 0
+tarx -c is silent on stderr
+tarx->tarx: >100 byte symlink target preserved
+tarx->tarx: diff -r byte-identical
+tarx->tarx: hard link shares an inode
+tarx->tarx: mode 0700 preserved
+tarx->tarx round trip extracts
+tarx->tarx: symlink target preserved
+the absolute-path canary /tmp/escape was never created
+the absolute-path canary /tmp/tarx-should-never-write-this was never created
+the escape detector finds a payload that IS there
+the fixture tree has all 40 members
+the mtime fixture is outside the fixed field's range
+the stray detector finds a file beside the destination
+ORACLEFREE
+	vacuous=$(comm -13 "$TMP/oracle.free" "$TMP/stub.passed" | tr '\n' ';')
+	stale=$(comm -23 "$TMP/oracle.free" "$TMP/stub.passed" | tr '\n' ';')
+	if [ "$stub_rc" -eq 0 ]; then
 		echo "$0: BROKEN: run against an oracle that says nothing, this" >&2
 		echo "$0: suite exited $stub_rc and reported ${stub_fail:-no} failures." >&2
 		echo "$0: its reporting path does not work, so nothing it says is a result." >&2
@@ -1952,9 +2036,9 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	fi
 	# Separate message, because the two have different causes and one
 	# blaming the other is worse than no message.  A tarx binary replaced
-	# by `exit 0` trips this one, not the count above: a dozen checks whose
-	# names mention GNU tar pass in both runs, because both sides of them
-	# did nothing.
+	# by `exit 0` trips this one, not the exit status above: a dozen checks
+	# whose names mention GNU tar pass in both runs, because both sides of
+	# them did nothing.
 	if [ -n "$vacuous" ]; then
 		echo "$0: BROKEN: these claims passed against an oracle that says" >&2
 		echo "$0: nothing: $vacuous" >&2
@@ -1964,12 +2048,13 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 		exit 3
 	fi
 	# and the stub run has to have been a real run, not a crash: it must
-	# still pass the checks that do not involve the oracle at all.
-	if [ "$(wc -l <"$TMP/oracle.claims")" -gt 40 ] &&
-	   [ "$(wc -l <"$TMP/stub.passed")" -gt 40 ]; then
-		ok "the silent-oracle run was a real run, not a crash"
+	# pass every check on that list and no other.  The missing direction is
+	# what a crash looks like, and it is also what a stale list looks like,
+	# so it names them rather than counting them.
+	if [ -z "$stale" ] && [ -z "$vacuous" ]; then
+		ok "the silent-oracle run passed exactly the checks that do not read the oracle"
 	else
-		no "the silent-oracle run was a real run, not a crash ($(wc -l <"$TMP/stub.passed") passed, $(wc -l <"$TMP/oracle.claims") oracle claims)"
+		no "the silent-oracle run passed exactly the checks that do not read the oracle (did not pass: $stale; passed and should not: $vacuous)"
 	fi
 
 	# The other half: the suite against a mute TARX.  The paragraph above

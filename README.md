@@ -387,32 +387,44 @@ a tarx-only round trip:
 
 `t/run.sh` re-runs the whole suite in a child process with `GNUTAR` pointed at
 a four-line shell script that exits 0 and prints nothing, and requires every
-check whose name claims something about GNU tar to go red. The list of such
-checks is taken from the names the real run just passed, not from a literal in
-the file, so a new oracle check is covered the day it is written.
+check that reads the oracle to go red.
 
-One counted check asserts the stub run was a run: the checks that do not
-involve GNU tar at all still pass under it, so a stub run that died on line
-one cannot report that nothing passed vacuously.
+Which checks those are used to be decided by `grep -E 'GNU|oracle
+sanity|sparse\['` over the names the real run had just passed. That is a
+required list read off the subject's own output, and it exempted by
+construction any check that rests on GNU tar without saying so in its name,
+with nothing in the suite able to say how many of those there were. The other
+72 names are written down in `t/run.sh` now and the stub run has to pass
+exactly those and no others, which answers the question: none. Every one of
+the 72 is an absence, an exit status, a fact about the fixture tree, or a
+tarx-to-tarx round trip, and each sits beside a sibling that does read the
+oracle and does go red. Adding a name to that list is a claim that the check
+does not read the oracle, so it is worth reading the check first.
+
+The set equality is also what makes the stub run prove it was a run. A stub
+run that died on line one passes none of the 72 and is named for it, rather
+than clearing a floor on how many failures it reported.
 
 The rest of the child's verdict is a gate, not a check. It exits 3 on the
 spot rather than counting a failure, because the child is this file run again
 and the thing under test is the reporting path, which cannot report on
-itself. Three one-line edits to `t/run.sh` each left the suite claiming a
+itself. Four one-line edits to `t/run.sh` each left the suite claiming a
 full pass before the gate existed: `no()` not incrementing `fail`, the final
-`[ "$fail" -eq 0 ]` replaced by `true`, and `eq()` always taking the true
-branch. All three leave the child green as well, so the gate requires the
-child to be red by count (measured: 72 passed, 153 failed) and the list of
-vacuous claims to be empty (with `eq()` stuck true the child passes 21 of
-them). Degrading `same()` back to `eq()` trips it too. A fourth edit, `ok()`
-not incrementing `pass`, needs no gate: the count check at the end already
-reports 0 against 239.
+`[ "$fail" -eq 0 ]` replaced by `true`, `eq()` always taking the true branch,
+and `same()` degraded back to `eq()`. All four leave the child green as well.
+The first two make the child exit 0, which the gate reads directly. The other
+two put names into the child's pass list that are not among the 72, 22 of
+them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
+replaced was "the child reported at least 50 failures" against a measured
+153, which is a count where the question is which checks went red. A fifth
+edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
+end already reports 0 against 239.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
-replaced by `exit 0` trips it rather than the count, since thirteen checks
-whose names mention GNU tar pass in both the real run and the mute one when
-neither side of them does anything.
+replaced by `exit 0` trips it rather than the exit status, naming 19 checks
+that pass in both the real run and the mute one because neither side of them
+does anything.
 
 ### And with the 9 GiB cases skipped
 
@@ -766,7 +778,7 @@ ok   malformed[sp_overclaim]: no data written past the stored size
 ok   GNU tar also rejects sp_short (oracle sanity)
 ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
-ok   the silent-oracle run was a real run, not a crash
+ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
 ok   the suite ran all 239 of the checks it has
 
