@@ -457,11 +457,19 @@ no signal" cases are satisfied by every status under 128, which is why GNU
 tar's verdict now sits beside them; the rest are `assert`s on an exit status
 with a real comparison on the line below.
 
-So the shape is absent, and the figure is now a ceiling in `t/run.sh` printed
-beside itself, since nothing else in the suite can see a check that a
-do-nothing tarx satisfies. Planting one (`eq` comparing `tarx -tf` with
-`tarx -tf`, which agrees on two empty strings) pushes it to 71 and turns that
-check red.
+So the shape is absent, and the 76 names are written down in `t/run.sh`, with
+the stub run having to satisfy exactly those. That was a ceiling of 76 with a
+floor of 100 failures beneath it, and a ceiling cannot see a swap: planting a
+new check a do-nothing tarx satisfies (`assert test -s` on an archive GNU tar
+wrote, which a mute tarx never touches) while deleting one of the 76 leaves
+the count at 76 and the ceiling green, and the list names both sides of it.
+
+Thirty-five of the 76 are not on the mute-oracle list above, and the
+difference is the useful part: they are the `(oracle sanity)` checks, which
+ask what GNU tar put in a fixture and involve tarx nowhere, the `assert`s that
+read only an exit status, and the two absence checks for the archives
+`tar -P` built. Three are the malformed cases reading `rc=0` where the real
+tarx reads `rc=2`, which is why the status is in the check's name.
 
 Two more cheap guards against the harness going quiet. The total number of
 checks is asserted against a literal in `t/run.sh`, because an assertion that
