@@ -1448,6 +1448,70 @@ for bad in trunc_hdr trunc_mid random zero; do
 done
 rm -f "$TMP/mal.tarx" "$TMP/mal.gnu"
 
+# ---- a bad header in the middle: GNU tar carries on, tarx stops ----
+# The refusal is applied at a different LEVEL in the two programs, and nothing
+# in here could see it, because a listing was only ever compared when both
+# programs accepted the archive.  GNU tar skips to the next header, lists the
+# members behind the bad one and exits 2 at the end; tarx stops at the bad
+# header and exits 2 there.  Over the 1000-mutant corpus below that is 910 of
+# the 927 archives both of them refuse, every one of them listing fewer
+# members out of tarx than out of GNU tar.
+#
+# Not a defect being fixed: resynchronising inside a corrupt archive is how a
+# reader ends up extracting whatever happens to follow, and the format does
+# not define recovery.  It is a divergence, so it is measured, named in the
+# README, and pinned from the side that can be claimed: tarx's listing is a
+# PREFIX of GNU tar's, never a different set of members and never a longer
+# one.  The hand-written case is the control that stops the prefix assertions
+# in the two sweeps from being tautologies, since an empty listing is a
+# prefix of anything and this one requires exactly the three members before
+# the bad header.
+python3 - "$TMP/resync.tar" <<'RSPY'
+import sys
+
+def hdr(name, size, bad):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord('0')
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    if bad:
+        h[150] = ord('7')       # one digit of the checksum, nothing else
+    return bytes(h)
+
+def mem(name, data=b'', bad=False):
+    return hdr(name, len(data), bad) + data + b'\0' * (-len(data) % 512)
+
+open(sys.argv[1], 'wb').write(
+    mem('one', b'1\n') + mem('two', b'2\n') + mem('three', b'3\n')
+    + mem('corrupt', b'x\n', bad=True)
+    + mem('four', b'4\n') + mem('five', b'5\n') + b'\0' * 1024)
+RSPY
+"$GNUTAR" -tf "$TMP/resync.tar" >"$TMP/rs.gnu" 2>/dev/null; rs_g=$?
+"$TARX" -tf "$TMP/resync.tar" >"$TMP/rs.tarx" 2>/dev/null; rs_x=$?
+if [ "$rs_g" -ne 0 ] && [ "$(wc -l <"$TMP/rs.gnu")" -eq 5 ] &&
+   grep -qx five "$TMP/rs.gnu"; then
+	ok "GNU tar skips the bad header and lists the members behind it (oracle sanity)"
+else
+	no "GNU tar skips the bad header and lists the members behind it (oracle sanity) (rc=$rs_g, $(wc -l <"$TMP/rs.gnu") lines)"
+fi
+if [ "$rs_x" -ne 0 ] && [ -s "$TMP/rs.tarx" ] &&
+   head -3 "$TMP/rs.gnu" | diff -q - "$TMP/rs.tarx" >/dev/null 2>&1; then
+	ok "tarx stops at the bad header, listing exactly the members in front of it"
+else
+	no "tarx stops at the bad header, listing exactly the members in front of it (rc=$rs_x, $(wc -l <"$TMP/rs.tarx") lines against GNU tar's first three)"
+fi
+rm -f "$TMP/resync.tar" "$TMP/rs.gnu" "$TMP/rs.tarx"
+
 # A sparse map is as attacker-controlled as a path is, and the byte-flip
 # fuzzer below will essentially never produce an 'S' typeflag by chance, so
 # the two ways a map can lie get their own hand-written archives.
@@ -1571,6 +1635,7 @@ def klass(ch):
 
 klasses = {}
 wrongway = []
+refdiff, refsame, refshort = [], 0, 0
 
 def unpack(prog, arc, dest):
     shutil.rmtree(dest, ignore_errors=True)
@@ -1639,6 +1704,18 @@ for i in range(1000):
             open('%s/mut-xdiff-%d.tar' % (tmp, i), 'wb').write(b)
         else:
             extracted += 1
+    else:
+        # Both refused.  The listings are not expected to be equal, because
+        # GNU tar resynchronises and tarx stops, but tarx must never list a
+        # member GNU tar does not or get the order wrong: its listing is a
+        # prefix of GNU tar's.  17 identical and 910 a strict prefix,
+        # measured.
+        if not rg.stdout.startswith(ra.stdout):
+            refdiff.append((i, len(ra.stdout), len(rg.stdout)))
+        elif ra.stdout == rg.stdout:
+            refsame += 1
+        else:
+            refshort += 1
 assert not crashed, 'crashed: %r' % crashed[:5]
 assert not diverged, ('tarx and GNU tar disagree on accept/reject: %r '
                       '(mutant number, tarx rc, tar rc)' % diverged[:5])
@@ -1658,6 +1735,8 @@ assert not xdiff, ('both read it and they extract it differently: %r '
 # asserted.
 assert not wrongway, ('a mutant went the way its class does not: %r'
                       % wrongway[:5])
+assert not refdiff, ('both refused it and tarx listed something GNU tar did '
+                     'not: %r (mutant, tarx bytes, tar bytes)' % refdiff[:5])
 assert klasses.get(('header', False)) and klasses.get(('payload', True)), (
     'the corpus no longer holds both directions: %r' % klasses)
 # Every accept, not most of them: a listing comparison that silently stopped
@@ -1668,7 +1747,9 @@ assert extracted == listed, ('%d trees compared, %d accepted'
                              % (extracted, listed))
 shutil.rmtree(tmp + '/mutx', ignore_errors=True)
 print('%d accepted by both; %d listings and %d extracted trees identical; '
-      'by class %r' % (listed, listed, extracted, sorted(klasses.items())))
+      'refused by both with the same listing %d and with a shorter one %d; '
+      'by class %r' % (listed, listed, extracted, refsame, refshort,
+                       sorted(klasses.items())))
 PY
 then
 	ok "1000 mutated archives: no crash, and GNU tar's verdict on every one"
@@ -1922,6 +2003,12 @@ for off in range(len(base)):
     elif ka and outa != outg:
         div.append((off, off // 512, off % 512, 'both read it: %r against %r'
                     % (outg, outa)))
+    elif not ka and not outg.startswith(outa):
+        # Both refused: tarx stops at the bad header where GNU tar carries
+        # on, so one listing is shorter, but it is still a prefix.
+        div.append((off, off // 512, off % 512,
+                    'both refused it and tarx listed something GNU tar did '
+                    'not: %r against %r' % (outg, outa)))
     if len(div) >= 5:
         break
 assert not crashed, 'crashed: %r' % crashed[:5]
@@ -2139,6 +2226,7 @@ GNU tar really wrote pax0.0 (oracle sanity)
 GNU tar really wrote pax0.1 (oracle sanity)
 GNU tar really wrote pax1.0 (oracle sanity)
 GNU tar's own listing of that table holds the escapes (oracle sanity)
+GNU tar skips the bad header and lists the members behind it (oracle sanity)
 GNU tar writes a non-empty --format=ustar archive of the splittable tree
 GNU tar wrote mtime= records and zeroed the fixed field
 GNU tar wrote uid=/gid= records and zeroed the fixed fields
@@ -2249,7 +2337,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=239
+want=241
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
