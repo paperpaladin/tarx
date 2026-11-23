@@ -261,6 +261,20 @@ own, because whether a gap becomes a hole is the filesystem's decision; an
 extractor that produced a dense file of the right bytes would still be
 correct, and would still pass.
 
+Whether the fixture has any holes at all is a precondition, and it used to be
+checked by comparing the allocated blocks against half the apparent size. The
+fixture writes 4 MiB into 10 MiB, so that bound had a megabyte of room in it:
+filling one of the eight holes gives 4.5 MiB and passes, and so would holes
+in entirely the wrong places. `SEEK_DATA` and `SEEK_HOLE` give the map, which
+is what the rest of the section is about, and the eight extents are compared
+against the eight the builder asked for. With one hole filled in, the bound
+reports nothing and the map prints both lists.
+
+That check's name used to carry the block count and the apparent size, and
+since section 9 matches check names between runs, a filesystem allocating
+differently would have renamed it and silently taken it off both of the name
+lists there. It has no numbers in it now; they go in the failure message.
+
 What the interop test caught. Seven real things, all of them invisible to
 a tarx-only round trip:
 
@@ -734,7 +748,7 @@ ok   GNU->tarx: tarx reads GNU's base-256 9G size
 ok   tarx round-trips a 9G member
 ok   9G member extracts at full size
 ok   9G member is byte-identical
-ok   sparse fixture really is sparse (8192 blocks for 10485760 bytes)
+ok   the sparse fixture's holes are where the builder put them
 ok   GNU tar really wrote oldgnu (oracle sanity)
 ok   sparse[oldgnu]: tarx -x succeeds
 ok   sparse[oldgnu]: holes size and allocation match GNU's extract

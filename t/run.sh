@@ -907,28 +907,60 @@ rm -rf "$TMP/pn" "$TMP/pn.tar" "$TMP/pn-empty.tar" "$TMP/pn-overid.tar"
 # number of our own, because whether a gap becomes a hole is the filesystem's
 # decision and not ours.
 mkdir -p "$TMP/sparse"
-python3 - "$TMP/sparse" <<'PY'
+# A fixture with no holes tests nothing, so the holes are proven to be there
+# before anything below is believed -- and proven to be THE holes the builder
+# asked for.  This used to compare the allocated blocks against half the
+# apparent size, which is a bound with room in it: the fixture writes 4 MiB
+# into 10 MiB, so two of its eight holes could have been filled in and the
+# comparison would still have passed, and so would a filesystem that had put
+# the holes somewhere else entirely.  SEEK_DATA and SEEK_HOLE give the map,
+# and the map is the thing the rest of this section is about.
+#
+# The name of this check is also why it has no numbers in it any more.  It
+# had the block count and the apparent size in it, and section 9 matches
+# check names between runs, so a filesystem that allocates differently
+# renamed the check and took it off both of those lists.
+if python3 - "$TMP/sparse" >"$TMP/spmap.out" 2>&1 <<'PY'
 import sys, os
 d = sys.argv[1]
 f = open(os.path.join(d, 'holes'), 'wb')
 f.seek(1 << 20)                     # hole at the very start
+want = []
 for i in range(8):
     f.seek((2 * i + 2) << 19)       # 512 KiB of data every 1 MiB
+    want.append(((2 * i + 2) << 19, 1 << 19))
     f.write(bytes([65 + i]) * (1 << 19))
 f.truncate(10 << 20)                # ... and a 1 MiB hole at the very end
 f.close()
 open(os.path.join(d, 'allhole'), 'wb').truncate(1 << 20)   # nothing but hole
 open(os.path.join(d, 'dense'), 'wb').write(b'not sparse at all\n')
-PY
 
-# A fixture with no holes tests nothing, so prove this one has them before
-# believing anything below.
-sp_apparent=$(stat -c %s "$TMP/sparse/holes")
-sp_alloc=$(stat -c %b "$TMP/sparse/holes")
-if [ "$((sp_alloc * 512))" -lt "$((sp_apparent / 2))" ]; then
-	ok "sparse fixture really is sparse ($sp_alloc blocks for $sp_apparent bytes)"
+# Walk the extents the filesystem actually holds.  A filesystem is free to
+# allocate more than was written, so this is the one place the suite would
+# rather be told than guess: a mismatch prints both maps.
+fd = os.open(os.path.join(d, 'holes'), os.O_RDONLY)
+end = os.lseek(fd, 0, os.SEEK_END)
+got, at = [], 0
+while at < end:
+    try:
+        data = os.lseek(fd, at, os.SEEK_DATA)
+    except OSError:
+        break                       # no data after `at`: the rest is hole
+    try:
+        hole = os.lseek(fd, data, os.SEEK_HOLE)
+    except OSError:
+        hole = end
+    got.append((data, hole - data))
+    at = hole
+os.close(fd)
+assert end == 10 << 20, 'apparent size is %d' % end
+assert got == want, 'extents are %r, not %r' % (got, want)
+print('%d extents, %r' % (len(got), got))
+PY
+then
+	ok "the sparse fixture's holes are where the builder put them"
 else
-	no "sparse fixture is not sparse: $sp_alloc blocks for $sp_apparent bytes"
+	no "the sparse fixture's holes are where the builder put them ($(tail -c 300 "$TMP/spmap.out" | tr '\n' ' '))"
 fi
 
 # Which encoding is actually in the archive.  --sparse-version is only honoured
@@ -2010,7 +2042,7 @@ refuse[via_symlink]: nonzero exit and a REFUSING message
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
-sparse fixture really is sparse (8192 blocks for 10485760 bytes)
+the sparse fixture's holes are where the builder put them
 tarx -c exits 0
 tarx -c is silent on stderr
 tarx->tarx: >100 byte symlink target preserved
@@ -2150,7 +2182,7 @@ refuse[symesc]: payload never written
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
-sparse fixture really is sparse (8192 blocks for 10485760 bytes)
+the sparse fixture's holes are where the builder put them
 sparse[gnu]: tarx -x succeeds
 sparse[oldgnu]: tarx -x succeeds
 sparse[pax0.0]: tarx -x succeeds
