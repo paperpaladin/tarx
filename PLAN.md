@@ -6,7 +6,7 @@
 shelling out.
 
 ```
-tarx -c|-t|-x [-v] [-f ARCHIVE] [-C DIR] [PATH...]
+tarx -c|-t|-x [-v] [-f ARCHIVE] [-C DIR] [--strip-components=N] [PATH...]
 ```
 
 * `-c` writes an archive of `PATH...` (directories recursed, sorted).
@@ -107,8 +107,10 @@ Ranked, strongest first.
   your own uid instead of failing. uid/gid/uname/gname are stored and listed.
 * Creating device nodes (`mknod` needs root).
 * Appending, updating, deleting, `--diff`, member selection, wildcards,
-  `--exclude`, `--strip-components`, incremental archives, volume labels,
-  multi-volume archives, `--blocking-factor`.
+  `--exclude`, incremental archives, volume labels, multi-volume archives,
+  `--blocking-factor`.  `--strip-components` was in this list and in the
+  commit sequence at the same time, which is a contradiction; it is
+  implemented now and the sequence item says what is left of it.
 * Sub-second mtime precision (no pax `mtime=` with a fraction).
 * A `-p`/`--preserve-permissions` flag. tarx always restores the 0777 bits
   exactly (ignoring umask, like `tar -xp`) and always drops setuid/setgid/sticky
@@ -267,6 +269,30 @@ Ranked, strongest first.
 - [ ] `--strip-components=N` and member-name selection on extract
       why: the two options everybody reaches for within ten minutes of using
       a tar clone.
+      landed: `--strip-components=N` on extract, with GNU tar as the oracle
+      for the names and not only the trees. The rule was measured over eight
+      member names at three depths each, because two plausible readings of
+      the flag both agreed with tar on some of the 24 and not the rest: each
+      component takes a pass that skips leading slashes and then cuts after
+      the next one. What falls out of that is the part worth having found.
+      The result can begin with a slash, so "x//y/z" at depth 1 is "/y/z"
+      and "d//e" is "/e", an absolute path out of a relative member name,
+      and GNU tar 1.35 extracts it: an archive holding "d/" in front of an
+      absolute path, unpacked with `--strip-components=1` into an empty
+      directory, writes the file at that absolute path, outside the
+      destination. Measured from both sides, with the oracle doing the
+      escaping. tarx counts slashes the way tar counts them, so it agrees
+      about every name, and then runs the traversal check again on the
+      stripped result and refuses it. Removing that second check makes tarx
+      write the file outside the destination and the suite says so. 10
+      checks: five depths over the fixture tree diffed against GNU tar's own
+      extraction, the hard-link inode at depth 1 (a hard link's target is a
+      member name and is stripped too, where a symlink's target is a path
+      and is not), the 24-case table, and the escape proven in both
+      directions. The listing is unaffected by the flag, which is also what
+      GNU tar does.
+      remains: member-name selection on extract, which is the other half of
+      this item and has no code yet.
 - [ ] replace the lexical symlink-escape analysis with `openat`-relative
       extraction rooted at a destination fd
       why: lexical analysis plus per-component `lstat` is correct but

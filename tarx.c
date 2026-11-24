@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <grp.h>
 #include <limits.h>
 #include <locale.h>
@@ -72,6 +73,7 @@ enum {
 
 static const char *prog = "tarx";
 static int opt_v;
+static long opt_strip;	/* --strip-components=N, on extract only */
 static int afd = -1;		/* archive fd */
 static const char *afile;
 static int failures;		/* nonzero exit without aborting the whole run */
@@ -178,6 +180,39 @@ static char *qname(const char *s)
 	}
 	out[o] = '\0';
 	return out;
+}
+
+/* GNU tar's --strip-components: drop the first n components of a member
+ * name.  A name with fewer components than that is skipped silently, which
+ * is what GNU tar does -- the directory member at the top of an archive
+ * disappears at n=1 and nothing is said about it.
+ *
+ * One pass per component, and each pass skips leading slashes and then cuts
+ * after the next one.  That is not the same as cutting after the nth slash,
+ * and it is not the same as treating a run of slashes as one separator
+ * either; it was derived from eight names at three depths each rather than
+ * guessed, because the first two readings each agreed with GNU tar on some
+ * of the 24 and not the rest.  What falls out of it is that the result can
+ * begin with a slash: "x//y/z" at n=1 is "/y/z" and "d//e" is "/e", an
+ * ABSOLUTE path out of a relative member name, and GNU tar 1.35 extracts
+ * it.  An archive holding "d//tmp/canary" unpacked with
+ * --strip-components=1 into an empty directory writes /tmp/canary, measured,
+ * canary and all.  So tarx counts the way tar counts, to agree about the
+ * name, and the caller checks the result again and refuses it.
+ *
+ * Returns a pointer into `path`, or NULL for a member to skip. */
+static const char *strip_components(const char *path, long n)
+{
+	const char *p = path;
+	for (; n > 0; n--) {
+		while (*p == '/')
+			p++;
+		const char *sl = strchr(p, '/');
+		if (!sl)
+			return NULL;
+		p = sl + 1;
+	}
+	return *p ? p : NULL;
 }
 
 /* ---------------------------------------------------------------- raw I/O */
@@ -1653,6 +1688,12 @@ static void do_read(int extract)
 		}
 
 		/* ---- extraction: every path check happens here ---- */
+		/* The traversal checks run on the name as it ARRIVED, before
+		 * any stripping, which is also the order GNU tar uses: it
+		 * refuses a member whose name contains ".." whatever
+		 * --strip-components would have removed, measured at n=0, 1 and
+		 * 2.  Stripping cannot make a safe name unsafe, since it only
+		 * removes leading components. */
 		const char *bad = path_unsafe(clean);
 		if (bad) {
 			refuse(name, bad);
@@ -1665,6 +1706,45 @@ static void do_read(int extract)
 			refuse(name, bad);
 			skip_data(size);
 			goto next;
+		}
+		if (opt_strip) {
+			const char *st = strip_components(clean, opt_strip);
+			if (!st) {
+				/* Fewer components than asked for: GNU tar
+				 * drops the member and says nothing. */
+				skip_data(size);
+				goto next;
+			}
+			char *nc = xstrdup(st);
+			free(clean);
+			clean = nc;
+			/* And the result is checked again, because stripping
+			 * can MAKE a name unsafe: see strip_components. */
+			if ((bad = path_unsafe(clean))) {
+				refuse(clean, bad);
+				skip_data(size);
+				goto next;
+			}
+			if (type == T_LNK) {
+				/* A hard link names another MEMBER of this
+				 * archive, so its target is stripped too, or the
+				 * link points at a path that is not there.  GNU
+				 * tar strips it: at n=1 the extracted link and
+				 * its target still share an inode, measured.  A
+				 * symlink target is a path on the filesystem and
+				 * is NOT stripped, measured the same way. */
+				const char *sl = strip_components(lname,
+								 opt_strip);
+				if (!sl) {
+					warn_("%s: hard link target %s has "
+					      "fewer than %ld components",
+					      clean, lname, opt_strip);
+					failures++;
+					skip_data(size);
+					goto next;
+				}
+				lname = sl;
+			}
 		}
 		if (!ensure_dirs(clean)) {
 			skip_data(size);
@@ -1768,11 +1848,15 @@ static void do_read(int extract)
 static void usage(void)
 {
 	fprintf(stderr,
-		"usage: %s -c|-t|-x [-v] [-f ARCHIVE] [-C DIR] [PATH...]\n"
+		"usage: %s -c|-t|-x [-v] [-f ARCHIVE] [-C DIR]\n"
+		"           [--strip-components=N] [PATH...]\n"
 		"  -c create   -t list   -x extract\n"
 		"  -f FILE     archive file ('-' or omitted = stdin/stdout)\n"
 		"  -C DIR      chdir here first\n"
-		"  -v          verbose\n", prog);
+		"  -v          verbose\n"
+		"  --strip-components=N  drop N leading path components on\n"
+		"                        extract; listing is unaffected, as in\n"
+		"                        GNU tar\n", prog);
 	exit(2);
 }
 
@@ -1788,7 +1872,14 @@ int main(int argc, char **argv)
 	 * locale-dependent; the timestamp format is fixed. */
 	setlocale(LC_CTYPE, "");
 
-	while ((c = getopt(argc, argv, "ctxvf:C:")) != -1) {
+	/* One long option, so getopt_long rather than a hand-rolled scan over
+	 * argv.  GNU tar takes both --strip-components=N and the separate-argument
+	 * form, and errors on a value that is not a number. */
+	static const struct option longopts[] = {
+		{ "strip-components", required_argument, NULL, 1 },
+		{ NULL, 0, NULL, 0 }
+	};
+	while ((c = getopt_long(argc, argv, "ctxvf:C:", longopts, NULL)) != -1) {
 		switch (c) {
 		case 'c':
 		case 't':
@@ -1806,6 +1897,15 @@ int main(int argc, char **argv)
 		case 'C':
 			dir = optarg;
 			break;
+		case 1: {
+			char *endp;
+			errno = 0;
+			opt_strip = strtol(optarg, &endp, 10);
+			if (errno || endp == optarg || *endp || opt_strip < 0)
+				die("--strip-components wants a number, not '%s'",
+				    optarg);
+			break;
+		}
 		default:
 			usage();
 		}

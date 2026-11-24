@@ -6,7 +6,7 @@ tar in both directions, and hardened to refuse any member that would be written
 outside the destination.
 
 ```
-tarx -c|-t|-x [-v] [-f ARCHIVE] [-C DIR] [PATH...]
+tarx -c|-t|-x [-v] [-f ARCHIVE] [-C DIR] [--strip-components=N] [PATH...]
 ```
 
 ```sh
@@ -98,6 +98,26 @@ Twenty-four listings are compared byte for byte now (counted from a run, not
 from the call sites: five of them are inside the sparse loop), including two
 under time zones on either side of the date line.
 
+`--strip-components=N`. GNU tar is the oracle for the names here and not
+only for the trees, which turned out to matter: two plausible readings of the
+flag each agreed with tar on some of eight member names at three depths and
+not on the rest. The rule is one pass per component, each skipping leading
+slashes and then cutting after the next one. So the result can *begin* with a
+slash: `x//y/z` at depth 1 is `/y/z` and `d//e` is `/e`, an absolute path out
+of a relative member name, and GNU tar 1.35 extracts it. An archive holding
+`d/` in front of an absolute path, unpacked with `--strip-components=1` into
+an empty directory, writes the file at that absolute path, outside the
+destination. The suite proves that from both sides: the oracle escaping its
+own destination, and tarx refusing the same member and writing nothing. tarx
+counts slashes the way tar counts them, so it agrees about every name, and
+then runs the traversal check again on the stripped result. Removing that
+second check makes tarx write the file outside the destination, and the check
+says which file. Five depths over the fixture tree are diffed against GNU
+tar's own extraction, the hard-link inode is compared at depth 1 (a hard
+link's target is a member name and is stripped with it, a symlink's target is
+a path and is not), and the listing is unaffected by the flag, as it is in
+GNU tar.
+
 GNU tar writes, tarx reads. The same tree through `--format=gnu`,
 `--format=oldgnu`, `--format=posix` and `--format=ustar`, each extracted by
 `tarx -x` and compared the same way. This is what proves tarx reads *both*
@@ -126,13 +146,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 235 checks and prints which
+space from `stat -f` now, and the same clone runs 245 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 241 passed, 0 failed, in 48 seconds. The corpus is not
+`make && make test`: 251 passed, 0 failed, in 50 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -158,7 +178,7 @@ later run to find.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 235 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 245 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -408,9 +428,9 @@ sanity|sparse\['` over the names the real run had just passed. That is a
 required list read off the subject's own output, and it exempted by
 construction any check that rests on GNU tar without saying so in its name,
 with nothing in the suite able to say how many of those there were. The other
-72 names are written down in `t/run.sh` now and the stub run has to pass
+75 names are written down in `t/run.sh` now and the stub run has to pass
 exactly those and no others, which answers the question: none. Every one of
-the 72 is an absence, an exit status, a fact about the fixture tree, or a
+the 75 is an absence, an exit status, a fact about the fixture tree, or a
 tarx-to-tarx round trip, and each sits beside a sibling that does read the
 oracle and does go red. Adding a name to that list is a claim that the check
 does not read the oracle, so it is worth reading the check first.
@@ -430,9 +450,9 @@ The first two make the child exit 0, which the gate reads directly. The other
 two put names into the child's pass list that are not among the 72, 22 of
 them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
 replaced was "the child reported at least 50 failures" against a measured
-155, which is a count where the question is which checks went red. A fifth
+162, which is a count where the question is which checks went red. A fifth
 edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
-end already reports 0 against 241.
+end already reports 0 against 251.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -459,7 +479,7 @@ what makes the full run take fifty.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 76 of the 241 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 79 of the 251 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -471,14 +491,14 @@ no signal" cases are satisfied by every status under 128, which is why GNU
 tar's verdict now sits beside them; the rest are `assert`s on an exit status
 with a real comparison on the line below.
 
-So the shape is absent, and the 76 names are written down in `t/run.sh`, with
+So the shape is absent, and the 79 names are written down in `t/run.sh`, with
 the stub run having to satisfy exactly those. That was a ceiling of 76 with a
 floor of 100 failures beneath it, and a ceiling cannot see a swap: planting a
 new check a do-nothing tarx satisfies (`assert test -s` on an archive GNU tar
 wrote, which a mute tarx never touches) while deleting one of the 76 leaves
 the count at 76 and the ceiling green, and the list names both sides of it.
 
-Thirty-five of the 76 are not on the mute-oracle list above, and the
+Thirty-seven of the 79 are not on the mute-oracle list above, and the
 difference is the useful part: they are the `(oracle sanity)` checks, which
 ask what GNU tar put in a fixture and involve tarx nowhere, the `assert`s that
 read only an exit status, and the two absence checks for the archives
@@ -492,8 +512,8 @@ reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
 red instead of making the loop go round fewer times. Both were watched, and
 re-watched at the current count rather than left at the one they were written
-against: deleting one `eq` reports 234 against 235, and removing `symdeep`
-from the table reports 14 archives and 232 checks against 235, since that
+against: deleting one `eq` reports 244 against 245, and removing `symdeep`
+from the table reports 14 archives and 242 checks against 245, since that
 case carries three of them, and both of the name lists in section 9 name it
 as well.
 
@@ -706,7 +726,7 @@ corpus this size, and it is the verdict comparison that found the `get_num`
 bug recorded above. The sparse three are
 hand-written because the byte-flip fuzzer will essentially never produce an
 `S` typeflag by chance, and the map is as attacker-controlled as a path is. `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 235 of the 241 under
+`TARX_SKIP_BIG=1`, so it runs 245 of the 251 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -819,15 +839,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 241 of the checks it has
+ok   the suite ran all 251 of the checks it has
 
-241 passed, 0 failed
+251 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 241 `ok` lines and takes
+(Elided with `...` for length. The full run prints 251 `ok` lines and takes
 about 48 seconds, half of it the 9 GiB member and most of the rest the two
-mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 235 tests, and `make
-test-asan` runs those 235
+mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 245 tests, and `make
+test-asan` runs those 245
 under `-fsanitize=address,undefined`.)
 
 ## Status
@@ -840,7 +860,8 @@ reading pax `x`/`g` headers and GNU `L`/`K` members; reading the pax
 `path=`, `linkpath=`, `size=`, `mtime=`, `uid=`, `gid=`, `uname=` and
 `gname=` keywords; reading GNU sparse
 members in all four encodings (old `S` plus pax 0.0, 0.1 and 1.0); the
-two-zero-block terminator; `-f -` for pipes; the full traversal-refusal set above. Clean under
+two-zero-block terminator; `-f -` for pipes; `--strip-components=N` on
+extract; the full traversal-refusal set above. Clean under
 `-Wall -Wextra`, ASan, UBSan and Valgrind.
 
 What does not work, honestly:
@@ -907,7 +928,7 @@ What does not work, honestly:
   a corrupt archive is how a reader ends up extracting whatever happens to
   follow, and the format does not define recovery.
 * No `-r`/`-u`/`--delete`/`--diff`, no member selection, no wildcards, no
-  `--exclude`, no `--strip-components`, no incremental or multi-volume
+  `--exclude`, no incremental or multi-volume
   archives, no `--blocking-factor` (output is never padded past the two zero
   blocks, which is legal but unlike GNU's default 20-block padding).
 * A symlink whose target leaves the destination is refused, where GNU tar
@@ -926,7 +947,7 @@ What does not work, honestly:
 
 ## Design
 
-One file, 1840 lines, three parts.
+One file, 1940 lines, three parts.
 
 *Header codec.* A `struct tarhdr` of nothing but `char` arrays, so it has no
 padding and a `_Static_assert` pins `sizeof` at 512. `put_num`/`get_num` handle

@@ -1126,6 +1126,186 @@ done
 rm -f "$TMP"/pf-*.tar
 
 # ===================================================================== #
+# 6g. --strip-components, and what it does to a doubled slash            #
+# ===================================================================== #
+# GNU tar is the oracle for the names as well as the trees, and the rule was
+# measured over eight member names at three depths rather than read off the
+# flag's description, because two plausible readings of it each agreed with
+# tar on some of the 24 and not the rest.  Each pass skips leading slashes
+# and cuts after the next one, which means the result can START with a slash:
+# "x//y/z" at depth 1 is "/y/z" and "d//e" is "/e".
+#
+# GNU tar 1.35 then extracts that, outside the destination.  The last two
+# checks here are that claim proven from both sides: the oracle writing a
+# file beside its own destination, and tarx refusing the same member and
+# writing nothing.  tarx runs first so the file cannot already be there.
+sc_rc=0
+for n in 0 1 2 3 20; do
+	rm -rf "$TMP/sc-g" "$TMP/sc-x"
+	mkdir -p "$TMP/sc-g" "$TMP/sc-x"
+	if oracle "GNU tar -xf --strip-components=$n" \
+		"$GNUTAR" -xf "$TMP/x.tar" -C "$TMP/sc-g" --strip-components=$n
+	then
+		"$TARX" -xf "$TMP/x.tar" -C "$TMP/sc-x" --strip-components=$n \
+			2>/dev/null
+		sc_rc=$((sc_rc + $?))
+		samedir "strip-components[$n]: the extracted tree matches GNU's" \
+			"$TMP/sc-g" "$TMP/sc-x"
+	fi
+done
+eq "tarx -x --strip-components exits 0 at every depth" "$sc_rc" 0
+# diff does not compare inodes, and a hard link's target is a member name, so
+# it is stripped with everything else: at depth 1 the link and its target
+# still share an inode, which is what GNU tar does, measured.
+rm -rf "$TMP/sc-x"; mkdir -p "$TMP/sc-x"
+"$TARX" -xf "$TMP/x.tar" -C "$TMP/sc-x" --strip-components=1 2>/dev/null
+same "strip-components: a hard link still shares an inode at depth 1" \
+	"$(stat -c %i "$TMP/sc-x/hard" 2>/dev/null)" \
+	"$(stat -c %i "$TMP/sc-x/a/f1" 2>/dev/null)"
+rm -rf "$TMP/sc-g" "$TMP/sc-x"
+
+if python3 - "$TARX" "$GNUTAR" "$TMP" >"$TMP/sc.out" 2>&1 <<'PYSC'
+import os, shutil, subprocess, sys
+tarx, gnutar, tmp = sys.argv[1], sys.argv[2], sys.argv[3]
+
+
+def hdr(name, size, typ='0'):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+def one(name):
+    body = b'data\n'
+    return hdr(name, len(body)) + body + b'\0' * 507 + b'\0' * 1024
+
+
+def tree(prog, arc, dest, n):
+    shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(dest)
+    rc = subprocess.run([prog, '-xf', '-', '-C', dest,
+                         '--strip-components=%d' % n], input=arc,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL).returncode
+    out = []
+    for root, ds, fs in os.walk(dest):
+        for f in sorted(ds + fs):
+            out.append(os.path.relpath(os.path.join(root, f), dest))
+    return rc, sorted(out)
+
+
+names = ['a/b/c/d', 'x//y/z', 'd//e', 'p/q//r/s', './a/f', '.../f',
+         'b/./c', 'a///b/c']
+bad, agreed, empty = [], 0, 0
+for name in names:
+    arc = one(name)
+    for n in (1, 2, 3):
+        rg, tg = tree(gnutar, arc, tmp + '/scn/g', n)
+        rx, tx = tree(tarx, arc, tmp + '/scn/x', n)
+        if tg != tx:
+            bad.append('%r at %d: GNU tar %r, tarx %r' % (name, n, tg, tx))
+        elif not tg:
+            # Both destinations empty, which is two empty strings compared
+            # unless something else says why.  GNU tar's is empty because it
+            # either skipped the member or wrote it somewhere else entirely;
+            # the pair of checks after this one is that case proven.
+            empty += 1
+        else:
+            agreed += 1
+shutil.rmtree(tmp + '/scn', ignore_errors=True)
+assert not bad, '; '.join(bad)
+assert agreed >= 10 and empty >= 5, (
+    'the table stopped holding both outcomes: %d trees, %d empty'
+    % (agreed, empty))
+print('%d cases: %d matching trees, %d where GNU tar extracted nothing '
+      'into the destination' % (len(names) * 3, agreed, empty))
+PYSC
+then
+	ok "strip-components: eight member names at three depths reach GNU tar's tree"
+else
+	no "strip-components: eight member names at three depths reach GNU tar's tree ($(tail -c 400 "$TMP/sc.out" | tr '\n' ' '))"
+fi
+
+# The escape itself.  The member name is a pax path= record so the length of
+# this checkout's path cannot make it too long for a 100-byte name field, and
+# it is "d/" in front of an ABSOLUTE path, which is the doubled-slash shape
+# the measurement above found.  The target sits in the scratch directory
+# rather than in /tmp: it has to be outside the destination to mean anything,
+# and it does not have to be outside the suite's own tree.
+SCESC=$TMP/strip-escape
+python3 - "$TMP/scesc.tar" "d/$SCESC" <<'PYESC'
+import sys
+
+def hdr(name, typ, size):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[265:266] = b'x'
+    h[297:298] = b'x'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+path = sys.argv[2]
+base = len('path=%s\n' % path) + 1
+n = base
+while True:
+    m = base + len(str(n))
+    if m == n:
+        break
+    n = m
+recs = b'%d path=%s\n' % (n, path.encode())
+assert len(recs) == n
+body = b'ESCAPED\n'
+open(sys.argv[1], 'wb').write(
+    hdr('PaxHeaders/x', 'x', len(recs)) + recs + b'\0' * (-len(recs) % 512)
+    + hdr('placeholder', '0', len(body)) + body + b'\0' * (512 - len(body))
+    + b'\0' * 1024)
+PYESC
+rm -f "$SCESC"
+rm -rf "$TMP/scesc"; mkdir -p "$TMP/scesc/dest"
+sce_out=$("$TARX" -xf "$TMP/scesc.tar" -C "$TMP/scesc/dest" \
+	--strip-components=1 2>&1)
+sce_rc=$?
+if [ "$sce_rc" -ne 0 ] && [ ! -e "$SCESC" ] &&
+   printf '%s' "$sce_out" | grep -q REFUSING; then
+	ok "tarx refuses the stripped name that leaves the destination"
+else
+	no "tarx refuses the stripped name that leaves the destination (rc=$sce_rc, escaped=$(test -e "$SCESC" && echo yes || echo no), out=$(printf '%s' "$sce_out" | tr '\n' ';'))"
+fi
+# ... and the oracle's own answer to the same archive, which is what makes
+# the refusal above a divergence rather than a guess.
+rm -rf "$TMP/scesc/dest"; mkdir -p "$TMP/scesc/dest"
+"$GNUTAR" -xf "$TMP/scesc.tar" -C "$TMP/scesc/dest" --strip-components=1 \
+	>/dev/null 2>&1
+if [ -f "$SCESC" ] && [ ! -e "$TMP/scesc/dest/strip-escape" ]; then
+	ok "GNU tar writes that member outside the destination (oracle sanity)"
+else
+	no "GNU tar writes that member outside the destination (oracle sanity) (escaped=$(test -e "$SCESC" && echo yes || echo no))"
+fi
+rm -f "$SCESC" "$TMP/scesc.tar"
+rm -rf "$TMP/scesc"
+
+# ===================================================================== #
 # 7. SECURITY: path traversal must be REFUSED, not sanitised            #
 # ===================================================================== #
 # Each case extracts into $TMP/jail/dest and then proves (a) tarx exited
@@ -2064,7 +2244,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# THIS run's own passed list, which is a required list read off the
 	# subject's own output: a check resting on GNU tar whose name does not
 	# happen to mention it was exempt, and nothing in here could say how
-	# many of those there were.  Writing the other 72 down answers it:
+	# many of those there were.  Writing the other 75 down answers it:
 	# none, measured, every one of them an absence, an exit status, a fact
 	# about the fixture, or a tarx-to-tarx round trip.  A name added here
 	# is a claim that the check does not read the oracle, so read it before
@@ -2129,20 +2309,23 @@ refuse[via_symlink]: nonzero exit and a REFUSING message
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
-the sparse fixture's holes are where the builder put them
+strip-components: a hard link still shares an inode at depth 1
 tarx -c exits 0
 tarx -c is silent on stderr
+tarx refuses the stripped name that leaves the destination
 tarx->tarx: >100 byte symlink target preserved
 tarx->tarx: diff -r byte-identical
 tarx->tarx: hard link shares an inode
 tarx->tarx: mode 0700 preserved
 tarx->tarx round trip extracts
 tarx->tarx: symlink target preserved
+tarx -x --strip-components exits 0 at every depth
 the absolute-path canary /tmp/escape was never created
 the absolute-path canary /tmp/tarx-should-never-write-this was never created
 the escape detector finds a payload that IS there
 the fixture tree has all 40 members
 the mtime fixture is outside the fixed field's range
+the sparse fixture's holes are where the builder put them
 the stray detector finds a file beside the destination
 ORACLEFREE
 	vacuous=$(comm -13 "$TMP/oracle.free" "$TMP/stub.passed" | tr '\n' ';')
@@ -2191,12 +2374,12 @@ ORACLEFREE
 	# GNU tar's verdict beside them.
 	#
 	# This was a ceiling of 76 with a floor of 100 beneath it, and the
-	# question it is asking is WHICH 76.  Same repair as the oracle-free
+	# question it is asking is WHICH of them.  Same repair as the oracle-free
 	# list above, one gate along: the names are written down and the set
 	# has to match.  A new check that a do-nothing tarx satisfies is then
 	# named rather than counted, and so is one that stops being satisfied.
 	#
-	# Thirty-five of these are not on the oracle-free list above, which is
+	# Thirty-seven of these are not on the oracle-free list above, which is
 	# the shape worth seeing: they are the "(oracle sanity)" claims, which
 	# are about what GNU tar put in the fixture and involve tarx nowhere,
 	# plus the asserts that read only an exit status, plus the two absence
@@ -2225,9 +2408,10 @@ GNU tar really wrote oldgnu (oracle sanity)
 GNU tar really wrote pax0.0 (oracle sanity)
 GNU tar really wrote pax0.1 (oracle sanity)
 GNU tar really wrote pax1.0 (oracle sanity)
-GNU tar's own listing of that table holds the escapes (oracle sanity)
 GNU tar skips the bad header and lists the members behind it (oracle sanity)
+GNU tar's own listing of that table holds the escapes (oracle sanity)
 GNU tar writes a non-empty --format=ustar archive of the splittable tree
+GNU tar writes that member outside the destination (oracle sanity)
 GNU tar wrote mtime= records and zeroed the fixed field
 GNU tar wrote uid=/gid= records and zeroed the fixed fields
 GNU tar wrote uname=/gname= records and truncated the fixed fields
@@ -2270,7 +2454,6 @@ refuse[symesc]: payload never written
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
-the sparse fixture's holes are where the builder put them
 sparse[gnu]: tarx -x succeeds
 sparse[oldgnu]: tarx -x succeeds
 sparse[pax0.0]: tarx -x succeeds
@@ -2281,11 +2464,13 @@ tarx -c exits 0
 tarx -c is silent on stderr
 tarx->GNU->tarx triple hop extracts
 tarx->tarx round trip extracts
+tarx -x --strip-components exits 0 at every depth
 the absolute-path canary /tmp/escape was never created
 the absolute-path canary /tmp/tarx-should-never-write-this was never created
 the escape detector finds a payload that IS there
 the fixture tree has all 40 members
 the mtime fixture is outside the fixed field's range
+the sparse fixture's holes are where the builder put them
 the stray detector finds a file beside the destination
 MUTEXOK
 	mx_extra=$(comm -13 "$TMP/mutex.allowed" "$TMP/mutex.passed" | tr '\n' ';')
@@ -2337,7 +2522,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=241
+want=251
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
