@@ -152,7 +152,7 @@ six it left out and why.
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 251 passed, 0 failed, in 50 seconds. The corpus is not
+`make && make test`: 251 passed, 0 failed, in 52 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -473,7 +473,7 @@ that reaches the bottom of a self-test is red for other reasons.
 
 A check added inside the big block without bumping the 6 turns it red, and so
 does deleting the subtraction. It costs three seconds: writing out 9 GiB is
-what makes the full run take fifty.
+what makes the full run take about half of its fifty.
 
 ### And against a mute subject
 
@@ -845,7 +845,7 @@ ok   the suite ran all 251 of the checks it has
 ```
 
 (Elided with `...` for length. The full run prints 251 `ok` lines and takes
-about 48 seconds, half of it the 9 GiB member and most of the rest the two
+about 52 seconds, half of it the 9 GiB member and most of the rest the two
 mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 245 tests, and `make
 test-asan` runs those 245
 under `-fsanitize=address,undefined`.)
