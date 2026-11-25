@@ -436,7 +436,7 @@ oracle and does go red. Adding a name to that list is a claim that the check
 does not read the oracle, so it is worth reading the check first.
 
 The set equality is also what makes the stub run prove it was a run. A stub
-run that died on line one passes none of the 72 and is named for it, rather
+run that died on line one passes none of the 75 and is named for it, rather
 than clearing a floor on how many failures it reported.
 
 The rest of the child's verdict is a gate, not a check. It exits 3 on the
@@ -447,7 +447,7 @@ full pass before the gate existed: `no()` not incrementing `fail`, the final
 `[ "$fail" -eq 0 ]` replaced by `true`, `eq()` always taking the true branch,
 and `same()` degraded back to `eq()`. All four leave the child green as well.
 The first two make the child exit 0, which the gate reads directly. The other
-two put names into the child's pass list that are not among the 72, 22 of
+two put names into the child's pass list that are not among the 75, 22 of
 them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
 replaced was "the child reported at least 50 failures" against a measured
 162, which is a count where the question is which checks went red. A fifth
@@ -492,11 +492,12 @@ tar's verdict now sits beside them; the rest are `assert`s on an exit status
 with a real comparison on the line below.
 
 So the shape is absent, and the 79 names are written down in `t/run.sh`, with
-the stub run having to satisfy exactly those. That was a ceiling of 76 with a
-floor of 100 failures beneath it, and a ceiling cannot see a swap: planting a
-new check a do-nothing tarx satisfies (`assert test -s` on an archive GNU tar
-wrote, which a mute tarx never touches) while deleting one of the 76 leaves
-the count at 76 and the ceiling green, and the list names both sides of it.
+the stub run having to satisfy exactly those. It was a ceiling, 76 at the
+time it was replaced, with a floor of 100 failures beneath it, and a ceiling
+cannot see a swap: planting a new check a do-nothing tarx satisfies (`assert
+test -s` on an archive GNU tar wrote, which a mute tarx never touches) while
+deleting one of the others leaves the count where it was and the ceiling
+green, and the list names both sides of it.
 
 Thirty-seven of the 79 are not on the mute-oracle list above, and the
 difference is the useful part: they are the `(oracle sanity)` checks, which
