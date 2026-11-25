@@ -53,9 +53,16 @@ tarx is wrong, because tar is the format.
 absolute path, not by `..`, not by a symlink whose target climbs out, not by a
 file written *through* a symlink that an earlier member of the same archive
 created, not by a malicious path smuggled in via a pax `path=` record or a GNU
-`L` header. The response is refusal with a nonzero exit, never silent
-sanitisation: an extractor that quietly rewrites the paths you asked about is
-worse than one that stops.
+`L` header, and not through a symlink that was already sitting in the
+destination before the extraction began. The response is refusal with a
+nonzero exit, never silent sanitisation: an extractor that quietly rewrites
+the paths you asked about is worse than one that stops.
+
+The last of those is a divergence from the oracle and is measured as one:
+GNU tar 1.35 refuses to follow a symlink the archive planted and follows one
+that was already in the destination, writing the member outside, exit 0 and
+no diagnostic. The suite holds GNU tar's answer to all three archives, so
+the divergence is a reading of tar rather than a belief about it.
 
 ## Oracle
 

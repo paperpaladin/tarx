@@ -1390,6 +1390,9 @@ cases = {
 # symlink, which the harness sets up separately.
 extras = {
   'through_existing': member('link/escape', content=PAYLOAD),
+  # the same thing one component further in: the symlink is an intermediate
+  # directory of the member name, not its parent
+  'through_existing_deep': member('a/b/escape', content=PAYLOAD),
 }
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
@@ -1505,6 +1508,53 @@ refute "pre-existing symlink in dest is not written through" \
 	test -e "$TMP/jail/pre/outside/escape"
 assert "pre-existing symlink case still refuses loudly" \
 	sh -c "'$TARX' -xf '$TMP/evil/through_existing.tar' -C '$TMP/jail/pre/dest' 2>&1 | grep -q REFUSING"
+
+# One component deeper, which is a different code path: the member is
+# "a/b/escape" and "a" is the symlink, so what walks through it is the mkdir
+# of the intermediate directory and not the write of the file.
+rm -rf "$TMP/jail/pred"
+mkdir -p "$TMP/jail/pred/dest" "$TMP/jail/pred/outside"
+ln -s ../outside "$TMP/jail/pred/dest/a"
+pred_out=$("$TARX" -xf "$TMP/evil/through_existing_deep.tar" \
+	-C "$TMP/jail/pred/dest" 2>&1)
+refute "pre-existing symlink at an intermediate component is not written through" \
+	test -e "$TMP/jail/pred/outside/b/escape"
+if printf '%s' "$pred_out" | grep -q REFUSING; then
+	ok "pre-existing symlink at an intermediate component refuses loudly"
+else
+	no "pre-existing symlink at an intermediate component refuses loudly ($(printf '%s' "$pred_out" | tr '\n' ';'))"
+fi
+
+# GNU tar's own answer to the same three archives, which is what turns the
+# refusals above into a measured divergence rather than a guess. GNU tar 1.35
+# follows a symlink that was ALREADY in the destination and writes the member
+# through it, at the parent and at an intermediate component alike, exit 0 and
+# no diagnostic; a symlink the archive itself planted it does not follow
+# ("Cannot open: Not a directory", exit 2, nothing outside). Info-ZIP's unzip
+# has the first half of that and not the second. So this is the one place
+# tarx is deliberately stricter than its oracle, and these three checks are
+# the measurement: if GNU tar gains the protection they go red, and then the
+# README's claim about it is the thing that is wrong.
+# <name> <archive> <symlink to plant, or ""> <path that must exist>
+# <path that must not> <expected status>, all relative to a fresh jail.
+gnu_follows() {
+	local name=$1 member=$2 link=$3 want=$4 wantnot=$5 want_rc=$6
+	local d=$TMP/gnupre/$name
+	rm -rf "$d"; mkdir -p "$d/dest" "$d/outside"
+	[ -n "$link" ] && ln -s ../outside "$d/dest/$link"
+	"$GNUTAR" -xf "$TMP/evil/$member.tar" -C "$d/dest" >/dev/null 2>&1
+	local rc=$? got=no notgot=no
+	[ -e "$d/$want" ] && got=yes
+	[ -e "$d/$wantnot" ] || notgot=yes
+	rm -rf "$d"
+	[ "$rc" -eq "$want_rc" ] && [ "$got" = yes ] && [ "$notgot" = yes ]
+}
+assert "GNU tar writes through a pre-existing symlink, outside the destination (oracle sanity)" \
+	gnu_follows parent through_existing link outside/escape dest/escape 0
+assert "GNU tar follows a pre-existing symlink at an intermediate component too (oracle sanity)" \
+	gnu_follows deep through_existing_deep a outside/b/escape dest/b 0
+assert "GNU tar refuses to follow a symlink the archive itself planted (oracle sanity)" \
+	gnu_follows planted via_symlink '' dest/sub/up dest/escape 2
 
 # ---- and the other direction: names that look hostile and are not ----
 # Fifteen archives above prove tarx REFUSES. Nothing proved it accepts, so
@@ -2267,6 +2317,8 @@ mixed archive: safe member after the bad one extracted
 mixed archive: safe member before the bad one extracted
 names that only look hostile are extracted, not refused
 pax size=: tarx extracts it
+pre-existing symlink at an intermediate component is not written through
+pre-existing symlink at an intermediate component refuses loudly
 pre-existing symlink case still refuses loudly
 pre-existing symlink in dest is not written through
 refuse[absolute]: nonzero exit and a REFUSING message
@@ -2410,8 +2462,11 @@ GNU tar really wrote pax0.1 (oracle sanity)
 GNU tar really wrote pax1.0 (oracle sanity)
 GNU tar skips the bad header and lists the members behind it (oracle sanity)
 GNU tar's own listing of that table holds the escapes (oracle sanity)
+GNU tar follows a pre-existing symlink at an intermediate component too (oracle sanity)
+GNU tar refuses to follow a symlink the archive itself planted (oracle sanity)
 GNU tar writes a non-empty --format=ustar archive of the splittable tree
 GNU tar writes that member outside the destination (oracle sanity)
+GNU tar writes through a pre-existing symlink, outside the destination (oracle sanity)
 GNU tar wrote mtime= records and zeroed the fixed field
 GNU tar wrote uid=/gid= records and zeroed the fixed fields
 GNU tar wrote uname=/gname= records and truncated the fixed fields
@@ -2422,6 +2477,7 @@ malformed[trunc_mid]: exits cleanly (rc=0), no signal
 malformed[zero]: exits cleanly (rc=0), no signal
 pax mtime=: tarx extracts it
 pax size=: tarx extracts it
+pre-existing symlink at an intermediate component is not written through
 pre-existing symlink in dest is not written through
 refuse[absolute]: nothing written beside the destination
 refuse[absolute]: payload never written
@@ -2522,7 +2578,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=251
+want=256
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
