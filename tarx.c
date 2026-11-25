@@ -994,17 +994,34 @@ static void sp_reset(struct smap *m)
 	memset(m, 0, sizeof *m);
 }
 
-/* Pull the (offset, numbytes) pairs out of a raw block at `base`, `cnt` of
- * them, each 12 + 12 bytes of the usual octal-or-base-256 encoding. */
-static void sp_pairs(struct smap *m, const char *base, size_t cnt)
+/* Pull the (offset, numbytes) pairs out of a raw block at `base`, up to `cnt`
+ * of them, each 12 + 12 bytes of the usual octal-or-base-256 encoding.
+ * Returns 0 if the map ENDED inside this block, 1 if it ran to the end of it.
+ *
+ * A slot whose numbytes field starts with a NUL ends the map, and nothing
+ * past it is looked at, not even the offset sitting beside it in the same
+ * slot.  That is GNU tar's rule, measured against tar 1.35 rather than read
+ * off a format description; tarx parsed all 4 header slots and all 21 slots
+ * of every continuation block and refused the member if any of them held
+ * something that is not a number.  38 of the 1024 bytes of a real 'S' header
+ * and its continuation block are bytes GNU tar reads an archive with and
+ * tarx did not.
+ *
+ * A numbytes field of ASCII zeros is a different thing: a real zero-length
+ * extent, which is what GNU tar writes at the end of a map, and it does not
+ * end anything. */
+static int sp_pairs(struct smap *m, const char *base, size_t cnt)
 {
 	for (size_t i = 0; i < cnt; i++) {
+		const char *p = base + i * 24;
 		uint64_t off, len;
-		if (get_num(base + i * 24, 12, &off) < 0 ||
-		    get_num(base + i * 24 + 12, 12, &len) < 0)
+		if (p[12] == '\0')
+			return 0;
+		if (get_num(p, 12, &off) < 0 || get_num(p + 12, 12, &len) < 0)
 			die("bad sparse map entry");
 		sp_add(m, off, len);
 	}
+	return 1;
 }
 
 /* An old-GNU 'S' header, plus however many continuation blocks it chains to.
@@ -1020,14 +1037,22 @@ static void sp_from_hdr(struct smap *m, const struct tarhdr *h)
 		die("bad sparse realsize field");
 	m->have = 1;
 	m->real = real;
-	sp_pairs(m, p + 386, 4);
+	/* The chain is followed only while the map is still running.  GNU tar
+	 * stops at the terminator and then does not consume the continuation
+	 * block either, so a header whose map ends early while `isextended` is
+	 * set desynchronises the stream for both readers and both refuse what
+	 * they find next.  Consuming the block anyway made tarx read an
+	 * archive GNU tar exits 2 on. */
+	if (!sp_pairs(m, p + 386, 4))
+		return;
 
 	int ext = (unsigned char)p[482];
 	while (ext) {
 		char blk[BLK];
 		if (xread(afd, blk, BLK) != BLK)
 			die("unexpected end of archive in a sparse map");
-		sp_pairs(m, blk, 21);
+		if (!sp_pairs(m, blk, 21))
+			return;
 		ext = (unsigned char)blk[504];
 	}
 }

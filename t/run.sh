@@ -1194,6 +1194,51 @@ cases['marker_pax01'] = pax01(4096, [(0, 512), (4096, 0)], b'A' * 512)
 cases['real_beyond_pax10'] = pax10(4096, [(0, 512)], b'A' * 512)
 cases['marker_pax10'] = pax10(4096, [(0, 512), (4096, 0)], b'A' * 512)
 
+# Where the map ENDS, which is the other question these slots answer.  A
+# numbytes field starting with a NUL terminates it, and GNU tar then reads
+# nothing further; tarx parsed every slot.  Each of these has its declared
+# size set to the end of the extents the map really holds, so the file end is
+# not a second variable in them.
+#
+# Garbage in the OFFSET field of the terminating slot.  GNU tar never parses
+# it; tarx refused the archive for it.
+cases['past_end_hdr'] = archive(
+    hdr([(num(0), num(512)), (num(1024), num(512)), (BAD, NUL), (NUL, NUL)],
+        1536, 0, 1024),
+    b'A' * 512 + b'B' * 512)
+# The same thing in a continuation block: four extents in the header, a fifth
+# in the block, then the terminator with garbage past it.
+cases['past_end_cont'] = archive(
+    hdr([(num(0), num(512)), (num(1024), num(512)),
+         (num(2048), num(512)), (num(3072), num(512))], 4608, 1, 512 * 5),
+    b'A' * 512 * 5,
+    cont([(num(4096), num(512)), (NUL, NUL), (BAD, NUL)]))
+# A garbage numbytes field is not a terminator and not a number: GNU tar
+# calls that an invalid sparse member and so must tarx.  The control for the
+# two above, since a rule that stopped at the first unparseable field
+# whatever it was would satisfy them both and lose this one.
+cases['bad_numbytes'] = archive(
+    hdr([(num(0), num(512)), (NUL, BAD), (NUL, NUL), (NUL, NUL)],
+        512, 0, 512),
+    b'A' * 512)
+# The map ends inside the header while isextended says a continuation block
+# follows.  GNU tar stops at the terminator and does not consume the block,
+# so what it reads next is not a header and it exits 2.  Both readers have to
+# refuse; tarx consuming the block made it accept this.
+cases['end_then_chain'] = archive(
+    hdr([(num(0), num(512)), (NUL, NUL), (NUL, NUL), (NUL, NUL)],
+        512, 1, 512),
+    b'A' * 512,
+    cont([(num(4096), num(512))]))
+# A perfectly good extent past the terminator, which GNU tar ignores.  The
+# declared size is the end of the first extent, so a reader that takes both
+# writes a file three times as long and lands the second extent's bytes at
+# an offset GNU tar leaves empty.
+cases['valid_past_end'] = archive(
+    hdr([(num(0), num(512)), (NUL, NUL), (num(1024), num(512)), (NUL, NUL)],
+        512, 0, 1024),
+    b'A' * 512 + b'B' * 512)
+
 out = sys.argv[1]
 os.makedirs(out, exist_ok=True)
 for k, v in cases.items():
@@ -1201,9 +1246,10 @@ for k, v in cases.items():
 print('\n'.join(sorted(cases)))
 SMAPPY
 SMAPS="real_beyond_S marker_S real_beyond_pax01 marker_pax01
-real_beyond_pax10 marker_pax10"
-eq "six hand-written sparse maps, no more and no fewer" \
-	"$(printf '%s\n' $SMAPS | wc -l)" 6
+real_beyond_pax10 marker_pax10 past_end_hdr past_end_cont bad_numbytes
+end_then_chain valid_past_end"
+eq "eleven hand-written sparse maps, no more and no fewer" \
+	"$(printf '%s\n' $SMAPS | wc -l)" 11
 for sm in $SMAPS; do
 	ar=$TMP/smap/$sm.tar
 	"$GNUTAR" -tvf "$ar" >"$TMP/smap.gnu" 2>/dev/null; rcg=$?
@@ -1978,15 +2024,48 @@ open(tmp + '/sp_overclaim.tar', 'wb').write(
 open(tmp + '/sp_short.tar', 'wb').write(
     shdr('t', 512, 0, [(0, 512)]) + b'Z' * 512 + b'\0' * 1024)
 PY
+# These three asked only for a clean nonzero exit, which is a refusal with no
+# outside authority, and asking GNU tar moved two of the three.
+#
+# sp_trunc's map ends at its first slot, so GNU tar stops there and never
+# looks for the continuation block that `isextended` promises: it lists a
+# 1 MiB file, extracts an empty one and exits 0.  tarx followed the chain, ran
+# off the end of the archive and exited 2.  That one is now an agreement, with
+# the trees compared, since agreeing to accept says nothing about what landed.
+#
+# sp_overclaim stays a divergence, and the measurement is the check.  Its map
+# claims 64 KiB where the member stores 512 bytes, and GNU tar reads the
+# 64 KiB: 127 blocks of whatever follows the member in the archive, exit 0,
+# no diagnostic.  tarx will not do that, because the member's declared size is
+# the only thing in the archive that says where its data stops, and a map that
+# overrides it is a hostile archive deciding how much of the stream to
+# swallow.  Both halves are asserted, so the day GNU tar stops doing it this
+# goes red rather than quietly becoming an agreement nobody checked.
 for bad in sp_trunc sp_overclaim sp_short; do
-	rm -rf "$TMP/spjail-$bad"; mkdir -p "$TMP/spjail-$bad"
+	rm -rf "$TMP/spjail-$bad" "$TMP/spjail-g-$bad"
+	mkdir -p "$TMP/spjail-$bad" "$TMP/spjail-g-$bad"
 	"$TARX" -xf "$TMP/$bad.tar" -C "$TMP/spjail-$bad" >/dev/null 2>&1
 	rc=$?
-	if [ "$rc" -ge 1 ] && [ "$rc" -lt 128 ]; then
-		ok "malformed[$bad]: refused cleanly (rc=$rc), no signal"
+	"$GNUTAR" -xf "$TMP/$bad.tar" -C "$TMP/spjail-g-$bad" >/dev/null 2>&1
+	rcg=$?
+	gsize=$(stat -c %s "$TMP/spjail-g-$bad/t" 2>/dev/null || echo 0)
+	if [ "$bad" = sp_overclaim ]; then
+		if [ "$rc" -ge 1 ] && [ "$rc" -lt 128 ] && [ "$rcg" -eq 0 ] &&
+		   [ "$gsize" -gt 512 ]; then
+			ok "malformed[sp_overclaim]: tarx refuses the map GNU tar reads past the member with (rc=$rc)"
+		else
+			no "malformed[sp_overclaim]: rc=$rc, GNU tar rc=$rcg wrote $gsize bytes out of a 512-byte member"
+		fi
+	elif [ "$rc" -lt 128 ] && [ "$((rc == 0))" -eq "$((rcg == 0))" ]; then
+		ok "malformed[$bad]: tarx reaches GNU tar's verdict (rc=$rc), no signal"
 	else
-		no "malformed[$bad]: rc=$rc (want nonzero and under 128)"
+		no "malformed[$bad]: rc=$rc where GNU tar rc=$rcg"
 	fi
+	if [ "$bad" != sp_overclaim ] && [ "$rc" -eq 0 ] && [ "$rcg" -eq 0 ]; then
+		samedir "malformed[$bad]: extracted tree matches GNU's" \
+			"$TMP/spjail-g-$bad" "$TMP/spjail-$bad"
+	fi
+	rm -rf "$TMP/spjail-g-$bad"
 done
 # The refusal has to be a refusal, not a partial extraction: nothing may be
 # written past the bytes the member actually stores.
@@ -2503,9 +2582,7 @@ fifteen hostile archives, no more and no fewer
 long paths use the right encodings
 malformed[random]: exits cleanly (rc=2), no signal
 malformed[sp_overclaim]: no data written past the stored size
-malformed[sp_overclaim]: refused cleanly (rc=2), no signal
-malformed[sp_short]: refused cleanly (rc=2), no signal
-malformed[sp_trunc]: refused cleanly (rc=2), no signal
+malformed[sp_trunc]: tarx reaches GNU tar's verdict (rc=0), no signal
 malformed[trunc_hdr]: exits cleanly (rc=2), no signal
 malformed[trunc_mid]: exits cleanly (rc=0), no signal
 malformed[zero]: exits cleanly (rc=2), no signal
@@ -2557,7 +2634,7 @@ refuse[via_symlink]: nonzero exit and a REFUSING message
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
-six hand-written sparse maps, no more and no fewer
+eleven hand-written sparse maps, no more and no fewer
 strip-components: a hard link still shares an inode at depth 1
 tarx -c exits 0
 tarx -c is silent on stderr
@@ -2669,6 +2746,7 @@ GNU tar wrote uid=/gid= records and zeroed the fixed fields
 GNU tar wrote uname=/gname= records and truncated the fixed fields
 GNU(ustar)->tarx: extract succeeds
 malformed[random]: exits cleanly (rc=0), no signal
+malformed[sp_trunc]: tarx reaches GNU tar's verdict (rc=0), no signal
 malformed[trunc_hdr]: exits cleanly (rc=0), no signal
 malformed[trunc_mid]: exits cleanly (rc=0), no signal
 malformed[zero]: exits cleanly (rc=0), no signal
@@ -2707,7 +2785,7 @@ refuse[symesc]: payload never written
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
-six hand-written sparse maps, no more and no fewer
+eleven hand-written sparse maps, no more and no fewer
 sparse[gnu]: tarx -x succeeds
 sparse[oldgnu]: tarx -x succeeds
 sparse[pax0.0]: tarx -x succeeds
@@ -2776,7 +2854,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=269
+want=278
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
