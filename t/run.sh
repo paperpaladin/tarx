@@ -1057,6 +1057,202 @@ rm -rf "$TMP/sp-hop" "$TMP/sp-hop-out" "$TMP/sp-hop.tar" "$TMP/sparse" \
 	"$TMP/sparsefmt.py"
 
 # ===================================================================== #
+# 6h. which of the two apparent sizes a sparse member really has       #
+# ===================================================================== #
+# Every sparse fixture above comes out of GNU tar, and GNU tar writes a
+# zero-length extent at the apparent end of each sparse member it produces.
+# So the declared apparent size and the end of the map are the same number in
+# every archive the suite had, and nothing could see which of the two a
+# reader uses.  They are different numbers: GNU tar extracts to the end of
+# the last extent in the MAP and ignores the declared size, and tarx
+# ftruncated to the declared size, so a hand-written member with one 512-byte
+# extent and a declared size of 4096 came out 4096 bytes long against GNU
+# tar's 512.
+#
+# The same question, and the same answer, in three of the four encodings: the
+# old-GNU 'S' header, pax 0.1 with the map in a record, and pax 1.0 with the
+# map in the member data.  All three feed one map, so one rule fixes all
+# three, which is exactly why the check covers all three rather than the one
+# that found it.
+#
+# The marker cases are the control.  Ignoring the declared size is only half
+# a rule: a reader that took the end from the DATA extents alone would hand
+# back 512 bytes for an archive GNU tar gives 4096, because the thing that
+# carries the trailing hole is a zero-length extent holding nothing but its
+# offset.  Each pair below is the same member with and without that marker.
+python3 - "$TMP/smap" <<'SMAPPY'
+import os, sys
+
+def num(v):
+    return b'%011o\0' % v
+
+NUL = b'\0' * 12
+BAD = b'ZZZZZZZZZZZ\0'
+
+
+def hdr(slots, real, isext, size):
+    h = bytearray(512)
+    h[0:2] = b'sp'
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord('S')
+    h[257:265] = b'ustar  \0'          # the old-GNU magic, not 'ustar\0' '00'
+    for i, (o, n) in enumerate(slots):
+        h[386 + i * 24:386 + i * 24 + 12] = o
+        h[386 + i * 24 + 12:386 + i * 24 + 24] = n
+    h[482] = isext
+    h[483:495] = num(real)
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+def cont(slots, isext=0):
+    c = bytearray(512)
+    for i, (o, n) in enumerate(slots):
+        c[i * 24:i * 24 + 12] = o
+        c[i * 24 + 12:i * 24 + 24] = n
+    c[504] = isext
+    return bytes(c)
+
+
+def pad(b):
+    return b + b'\0' * (-len(b) % 512)
+
+
+def archive(head, data, conts=b''):
+    return head + conts + pad(data) + b'\0' * 1024
+
+
+def ustar(name, typ, size):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+def recs(pairs):
+    out = b''
+    for k, v in pairs:
+        base = len(k) + len(v) + 3
+        n = base
+        while True:
+            m = base + len(str(n))
+            if m == n:
+                break
+            n = m
+        out += b'%d %s=%s\n' % (n, k.encode(), v.encode())
+    return out
+
+
+def pax01(real, extents, data):
+    r = recs([('GNU.sparse.size', str(real)),
+              ('GNU.sparse.numblocks', str(len(extents))),
+              ('GNU.sparse.map',
+               ','.join('%d,%d' % (o, l) for o, l in extents)),
+              ('GNU.sparse.name', 'sp')])
+    return (ustar('PaxHeaders/x', 'x', len(r)) + pad(r)
+            + ustar('GNUSparseFile.0/sp', '0', len(data)) + pad(data)
+            + b'\0' * 1024)
+
+
+def pax10(real, extents, data):
+    r = recs([('GNU.sparse.major', '1'), ('GNU.sparse.minor', '0'),
+              ('GNU.sparse.name', 'sp'), ('GNU.sparse.realsize', str(real))])
+    m = ('%d\n' % len(extents)).encode()
+    for o, l in extents:
+        m += ('%d\n%d\n' % (o, l)).encode()
+    m = pad(m)
+    return (ustar('PaxHeaders/x', 'x', len(r)) + pad(r)
+            + ustar('GNUSparseFile.0/sp', '0', len(m) + len(data)) + m
+            + pad(data) + b'\0' * 1024)
+
+
+# One 512-byte extent at offset 0 and a declared apparent size of 4096, with
+# and without the zero-length extent at 4096 that GNU tar would have written.
+cases = {}
+cases['real_beyond_S'] = archive(
+    hdr([(num(0), num(512)), (NUL, NUL), (NUL, NUL), (NUL, NUL)],
+        4096, 0, 512), b'A' * 512)
+cases['marker_S'] = archive(
+    hdr([(num(0), num(512)), (num(4096), num(0)), (NUL, NUL), (NUL, NUL)],
+        4096, 0, 512), b'A' * 512)
+cases['real_beyond_pax01'] = pax01(4096, [(0, 512)], b'A' * 512)
+cases['marker_pax01'] = pax01(4096, [(0, 512), (4096, 0)], b'A' * 512)
+cases['real_beyond_pax10'] = pax10(4096, [(0, 512)], b'A' * 512)
+cases['marker_pax10'] = pax10(4096, [(0, 512), (4096, 0)], b'A' * 512)
+
+out = sys.argv[1]
+os.makedirs(out, exist_ok=True)
+for k, v in cases.items():
+    open(os.path.join(out, k + '.tar'), 'wb').write(v)
+print('\n'.join(sorted(cases)))
+SMAPPY
+SMAPS="real_beyond_S marker_S real_beyond_pax01 marker_pax01
+real_beyond_pax10 marker_pax10"
+eq "six hand-written sparse maps, no more and no fewer" \
+	"$(printf '%s\n' $SMAPS | wc -l)" 6
+for sm in $SMAPS; do
+	ar=$TMP/smap/$sm.tar
+	"$GNUTAR" -tvf "$ar" >"$TMP/smap.gnu" 2>/dev/null; rcg=$?
+	"$TARX" -tvf "$ar" >"$TMP/smap.tarx" 2>/dev/null; rcx=$?
+	if [ ! -s "$ar" ]; then
+		no "smap[$sm]: the archive was never built"
+		continue
+	fi
+	# Verdict, and the listing that goes with it.  One check, because a
+	# verdict on its own is satisfied by a reader that exits 0 having
+	# printed nothing, and the listing on its own says nothing about the
+	# refusals.
+	if [ "$rcg" -eq 0 ] && [ "$rcx" -eq 0 ]; then
+		if [ -s "$TMP/smap.gnu" ] &&
+		   diff -q "$TMP/smap.gnu" "$TMP/smap.tarx" >/dev/null; then
+			ok "smap[$sm]: both read it and the listings are identical"
+		else
+			no "smap[$sm]: both read it and the listings are identical ($(diff "$TMP/smap.gnu" "$TMP/smap.tarx" | head -4 | tr '\n' ';'))"
+		fi
+	elif [ "$rcg" -ne 0 ] && [ "$rcx" -ne 0 ]; then
+		# Both refused: tarx stops where GNU tar resynchronises, so its
+		# listing has to be a prefix of GNU tar's and never more.
+		if head -c "$(wc -c <"$TMP/smap.tarx")" "$TMP/smap.gnu" |
+		   diff -q - "$TMP/smap.tarx" >/dev/null; then
+			ok "smap[$sm]: both refuse it and tarx lists no more than GNU tar"
+		else
+			no "smap[$sm]: both refuse it and tarx lists no more than GNU tar (tarx rc=$rcx gnu rc=$rcg)"
+		fi
+	else
+		no "smap[$sm]: tarx rc=$rcx where GNU tar rc=$rcg"
+	fi
+	# And for the ones both read, the file on disk, which is the half that
+	# a listing cannot see: the extents are what decide the bytes.
+	if [ "$rcg" -eq 0 ] && [ "$rcx" -eq 0 ]; then
+		rm -rf "$TMP/smx" "$TMP/smg"; mkdir -p "$TMP/smx" "$TMP/smg"
+		"$TARX" -xf "$ar" -C "$TMP/smx" >/dev/null 2>&1
+		if oracle "GNU tar -xf $sm, the reference extraction" \
+			"$GNUTAR" -xf "$ar" -C "$TMP/smg"
+		then
+			same "smap[$sm]: extracted size, allocation and bytes match GNU's" \
+				"$(stat -c '%s %b' "$TMP/smx/sp" 2>/dev/null) $(md5sum <"$TMP/smx/sp" 2>/dev/null)" \
+				"$(stat -c '%s %b' "$TMP/smg/sp" 2>/dev/null) $(md5sum <"$TMP/smg/sp" 2>/dev/null)"
+		fi
+		rm -rf "$TMP/smx" "$TMP/smg"
+	fi
+done
+rm -rf "$TMP/smap" "$TMP/smap.gnu" "$TMP/smap.tarx"
+
+# ===================================================================== #
 # 6f. the framing of a pax record, which is not the same as its value    #
 # ===================================================================== #
 # The six bad-record cases above are all well-framed records holding a value
@@ -2361,6 +2557,7 @@ refuse[via_symlink]: nonzero exit and a REFUSING message
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
+six hand-written sparse maps, no more and no fewer
 strip-components: a hard link still shares an inode at depth 1
 tarx -c exits 0
 tarx -c is silent on stderr
@@ -2510,6 +2707,7 @@ refuse[symesc]: payload never written
 refuse[via_symlink]: nothing written beside the destination
 refuse[via_symlink]: payload never written
 setuid bit is not restored from an archive
+six hand-written sparse maps, no more and no fewer
 sparse[gnu]: tarx -x succeeds
 sparse[oldgnu]: tarx -x succeeds
 sparse[pax0.0]: tarx -x succeeds
@@ -2578,7 +2776,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=256
+want=269
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The

@@ -937,17 +937,32 @@ struct sp_ent {
 struct smap {
 	struct sp_ent *e;
 	size_t n, cap;
-	uint64_t real;		/* apparent size, holes included */
+	uint64_t real;		/* apparent size, as the header declares it */
+	uint64_t end;		/* apparent size, as the MAP has it: see sp_add */
 	int have;		/* this member is sparse */
 	int v1;			/* GNU.sparse.major=1: map is in the data */
 };
 
 static void sp_add(struct smap *m, uint64_t off, uint64_t len)
 {
-	if (len == 0)
-		return;		/* unused header slot, or the end-of-file marker */
 	if (off > UINT64_MAX - len)
 		die("sparse extent at %llu overflows", (unsigned long long)off);
+	/* Where the file ENDS is the map's business and not the header's.  GNU
+	 * tar writes a zero-length extent at the apparent end of every sparse
+	 * member it produces, and that marker is what puts a trailing hole
+	 * back; it extracts to the end of the last extent it collected and
+	 * ignores the declared apparent size entirely.  tarx used to
+	 * ftruncate to the declared size, which agrees on every archive GNU
+	 * tar writes, the marker sitting exactly there, and disagrees on every
+	 * one where it does not: 4096 bytes against GNU tar's 512, measured
+	 * for an old-GNU 'S' map, a pax 0.1 map and a pax 1.0 map alike.
+	 *
+	 * A zero-length extent holds no data, so there is nothing else to
+	 * record about it. */
+	if (off + len > m->end)
+		m->end = off + len;
+	if (len == 0)
+		return;
 	if (m->n == SP_MAX)
 		die("sparse map of more than %u extents", SP_MAX);
 	if (m->n == m->cap) {
@@ -1418,7 +1433,7 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 			used += want;
 		}
 	}
-	if (ftruncate(fd, (off_t)m->real) < 0) {
+	if (ftruncate(fd, (off_t)m->end) < 0) {
 		warn_("ftruncate %s: %s", path, strerror(errno));
 		failures++;
 	}
@@ -1430,7 +1445,7 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 static void do_read(int extract)
 {
 	struct pax px = { NULL, NULL, -1, 0, 0, -1, -1, NULL, NULL };
-	struct smap sp = { NULL, 0, 0, 0, 0, 0 };
+	struct smap sp = { NULL, 0, 0, 0, 0, 0, 0 };
 	int saw_any = 0;
 
 	for (;;) {
