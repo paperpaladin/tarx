@@ -2527,6 +2527,144 @@ then
 else
 	no "every byte of a small pax archive, flipped one at a time: $(tail -c 400 "$TMP/exh.out" | tr '\n' ' ')"
 fi
+
+# ===================================================================== #
+# 8d. the same sweep over a DIFFERENT archive                            #
+# ===================================================================== #
+# Both sweeps above read one archive each, and the question "which bytes" was
+# asked without ever asking "which archive".  The 1000-flip corpus mutates
+# tarx's own archive of the fixture tree, which is `gnu` format with no
+# sparse member, no base-256 field and no 'L' header in it; the exhaustive
+# one is six blocks of pax.  So the old-GNU 'S' reader, which is the longest
+# and least ordinary parser in the program, was reached by neither, and a
+# typeflag of 'S' is not something a random byte flip produces.
+#
+# This is the sweep that found the two 'S' divergences above: the terminator
+# rule, and which of the two apparent sizes a member has.  The same sweep
+# over a GNU-written 'L' long-name archive, 3072 bytes exhaustively, found
+# nothing, which is worth as much and is why it is not here: a negative
+# result from a sweep already written is cheap, a sweep kept running for ever
+# is not.
+#
+# Only the two header blocks are swept, not the data.  A flip in a data block
+# of a sparse member is a flip in file content, and the 1000-flip corpus
+# already covers that class; 1024 bytes exhaustively is what the map costs.
+mkdir -p "$TMP/spm"
+python3 - "$TMP/spm/h" <<'PY'
+import sys
+# Five 4 KiB extents with holes between them, which is one more than an 'S'
+# header holds, so GNU tar has to write a continuation block.
+f = open(sys.argv[1], 'wb')
+for i in range(5):
+    f.seek((2 * i + 1) * 4096)
+    f.write(bytes([65 + i]) * 4096)
+f.truncate(10 * 4096)
+f.close()
+PY
+if oracle "GNU tar writes the oldgnu sparse archive for the header sweep" \
+	"$GNUTAR" --format=oldgnu --sparse -cf "$TMP/spm.tar" -C "$TMP/spm" h
+then
+	if python3 - "$TMP/spm.tar" "$TARX" "$GNUTAR" "$TMP/spmx" \
+		>"$TMP/spm.out" 2>&1 <<'PYSPM'
+import os, shutil, subprocess, sys
+arc, tarx, gnutar, work = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+base = open(arc, 'rb').read()
+
+# The fixture has to BE the thing this sweep is for.  A filesystem that gave
+# the builder no holes leaves GNU tar writing an ordinary dense member, and
+# then every byte below is a byte of a ustar header that two other sweeps
+# already cover.
+assert chr(base[156]) == 'S', 'typeflag is %r, not S' % chr(base[156])
+assert base[482] == 1, 'isextended is %r: no continuation block' % base[482]
+assert base[512 + 504] == 0, 'more than one continuation block'
+
+
+def listing(prog, arc):
+    r = subprocess.run([prog, '-tvf', '-'], input=arc,
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return r.returncode, r.stdout
+
+
+def unpack(prog, arc, dest):
+    shutil.rmtree(dest, ignore_errors=True)
+    os.makedirs(dest)
+    rc = subprocess.run([prog, '-xf', '-', '-C', dest], input=arc,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL).returncode
+    out = []
+    for root, ds, fs in os.walk(dest):
+        for f in sorted(fs):
+            p = os.path.join(root, f)
+            st = os.stat(p)
+            out.append((f, st.st_size, st.st_blocks,
+                        open(p, 'rb').read()))
+    return rc, out
+
+
+ra, outa = listing(tarx, base)
+rg, outg = listing(gnutar, base)
+assert ra == 0 and rg == 0 and outa and outa == outg, (
+    'the unmutated archive already disagrees: %r %r %r %r'
+    % (ra, rg, outa, outg))
+
+div, crashed, verdict, xcmp = [], [], {}, 0
+for off in range(1024):
+    m = bytearray(base)
+    m[off] ^= 0x5a
+    mut = bytes(m)
+    ra, outa = listing(tarx, mut)
+    rg, outg = listing(gnutar, mut)
+    if ra < 0 or ra >= 128:
+        crashed.append((off, ra))
+        continue
+    ka, kg = ra == 0, rg == 0
+    verdict[(ka, kg)] = verdict.get((ka, kg), 0) + 1
+    where = (off, off // 512, off % 512)
+    if ka != kg:
+        div.append(where + ('tarx %s, GNU tar %s'
+                            % ('read' if ka else 'refused',
+                               'read' if kg else 'refused'),))
+    elif not ka:
+        if not outg.startswith(outa):
+            div.append(where + ('both refused and tarx listed more: %r '
+                                'against %r' % (outg, outa),))
+    elif outa != outg:
+        div.append(where + ('both read it: %r against %r' % (outg, outa),))
+    else:
+        # The map decides the BYTES, and a listing cannot see them: the
+        # apparent size is one number out of the header.
+        rca, fa = unpack(tarx, mut, work + '/a')
+        rcg, fb = unpack(gnutar, mut, work + '/g')
+        if not fa or not fb:
+            div.append(where + ('extracted nothing: %d and %d files'
+                                % (len(fa), len(fb)),))
+        elif (rca == 0) != (rcg == 0) or fa != fb:
+            div.append(where + ('extracted differently: rc %d/%d, %r against %r'
+                                % (rca, rcg,
+                                   [(n, s, b) for n, s, b, _ in fb],
+                                   [(n, s, b) for n, s, b, _ in fa]),))
+        else:
+            xcmp += 1
+    if len(div) >= 5:
+        break
+shutil.rmtree(work, ignore_errors=True)
+assert not crashed, 'crashed: %r' % crashed[:5]
+assert not div, '%r (offset, block, byte, what)' % div
+assert verdict.get((True, True), 0) and verdict.get((False, False), 0), (
+    'one outcome only, so one branch: %r' % verdict)
+assert xcmp == verdict[(True, True)], (
+    '%d trees compared, %d accepted' % (xcmp, verdict[(True, True)]))
+print('1024 header bytes of an oldgnu sparse archive: %r, %d trees compared'
+      % (sorted(verdict.items()), xcmp))
+PYSPM
+	then
+		ok "every byte of an oldgnu sparse header and its continuation block"
+	else
+		no "every byte of an oldgnu sparse header and its continuation block: $(tail -c 400 "$TMP/spm.out" | tr '\n' ' ')"
+	fi
+fi
+rm -rf "$TMP/spm" "$TMP/spm.tar" "$TMP/spmx"
+
 # ===================================================================== #
 # 9. the harness tested the way the code is                              #
 # ===================================================================== #
@@ -2854,7 +2992,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=278
+want=279
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
