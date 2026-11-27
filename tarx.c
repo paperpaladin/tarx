@@ -607,6 +607,19 @@ static void write_member(const char *path, const struct stat *st, int type,
 	finish_header(&h);
 }
 
+/* A data buffer sized to the bytes that will actually pass through it, up to
+ * 64 KiB, rather than a fixed 64 KiB array.  The size is not a performance
+ * question, it is whether a read one byte past the data can be seen: a
+ * 6-byte member copied through `static char buf[1 << 16]` leaves that read
+ * 65530 bytes inside a live allocation, where no sanitiser has anything to
+ * report.  Twenty-four buffers of this shape have been found across this
+ * collection and `make overread` is what keeps this one honest. */
+static char *databuf(uint64_t size, size_t *cap)
+{
+	*cap = size < (1u << 16) ? (size_t)size : (size_t)(1u << 16);
+	return xmalloc(*cap);
+}
+
 static void copy_file_data(const char *path, uint64_t size)
 {
 	int fd = open(path, O_RDONLY);
@@ -620,10 +633,11 @@ static void copy_file_data(const char *path, uint64_t size)
 	 * zeros in the archive.  Ceiling: archiving VM images or DB files is
 	 * absurdly wasteful.  Upgrade path: GNU/pax sparse members, which needs
 	 * a format change, not just an I/O change -- see PLAN.md Milestone 1. */
-	static char buf[1 << 16];
+	size_t cap;
+	char *buf = databuf(size, &cap);
 	uint64_t left = size;
 	while (left) {
-		size_t want = left > sizeof buf ? sizeof buf : (size_t)left;
+		size_t want = left > cap ? cap : (size_t)left;
 		size_t got = fd < 0 ? 0 : xread(fd, buf, want);
 		if (got < want) {
 			memset(buf + got, 0, want - got);
@@ -637,6 +651,7 @@ static void copy_file_data(const char *path, uint64_t size)
 		xwrite(afd, buf, want);
 		left -= want;
 	}
+	free(buf);
 	if (fd >= 0)
 		close(fd);
 	pad_to_block(size);
@@ -744,15 +759,33 @@ static void add_path(const char *path)
 		free(p);
 		add_dir(path);
 	} else if (S_ISLNK(st.st_mode)) {
-		char tgt[PATH_MAX];
-		ssize_t r = readlink(path, tgt, sizeof tgt - 1);
+		/* The link's own length, not PATH_MAX: a 10-byte target read
+		 * into a 4096-byte array puts a read past the end of the data
+		 * safely inside a live object, which is the one case the
+		 * sanitiser cannot see.  No slack either: the target plus its
+		 * NUL fills the allocation exactly, and a target that grew
+		 * between the lstat and the readlink fills the buffer to the
+		 * last byte, which is how it is caught rather than silently
+		 * truncated. */
+		size_t cap = (size_t)st.st_size + 1;
+		char *tgt = xmalloc(cap);
+		ssize_t r = readlink(path, tgt, cap);
 		if (r < 0) {
 			warn_("%s: %s", path, strerror(errno));
 			failures++;
+			free(tgt);
+			return;
+		}
+		if ((size_t)r == cap) {
+			warn_("%s: link target grew while reading, skipped",
+			      path);
+			failures++;
+			free(tgt);
 			return;
 		}
 		tgt[r] = '\0';
 		write_member(path, &st, T_SYM, tgt, 0);
+		free(tgt);
 	} else if (S_ISREG(st.st_mode)) {
 		write_member(path, &st, T_REG, NULL, (uint64_t)st.st_size);
 		copy_file_data(path, (uint64_t)st.st_size);
@@ -1341,8 +1374,10 @@ static char *read_data(uint64_t size, size_t *outn)
 
 static void skip_bytes(uint64_t total)
 {
+	/* The one 64 KiB buffer left, and deliberately: nothing ever reads
+	 * what lands in it, so there is no "past the data" to be blind to.
+	 * lseek would be faster but must work on pipes, so just read. */
 	static char buf[1 << 16];
-	/* lseek would be faster but must work on pipes, so just read. */
 	while (total) {
 		size_t want = total > sizeof buf ? sizeof buf : (size_t)total;
 		if (xread(afd, buf, want) != want)
@@ -1372,15 +1407,23 @@ static void extract_data(const char *path, uint64_t size, mode_t mode)
 		skip_data(size);
 		return;
 	}
-	static char buf[1 << 16];
+	size_t cap;
+	char *buf = databuf(size, &cap);
 	uint64_t left = size;
 	while (left) {
-		size_t want = left > sizeof buf ? sizeof buf : (size_t)left;
+		size_t want = left > cap ? cap : (size_t)left;
 		if (xread(afd, buf, want) != want)
 			die("unexpected end of archive in %s", path);
+#ifdef TARX_PLANT_OVERREAD
+		/* Deliberate, and only in this build: `make overread`
+		 * requires the sanitiser to report it.  A 64 KiB buffer
+		 * holding a 6-byte member says nothing about it. */
+		{ volatile char c = buf[want]; (void)c; }
+#endif
 		xwrite(fd, buf, want);
 		left -= want;
 	}
+	free(buf);
 	close(fd);
 	/* shortcut: no chown/fchown.  Ceiling: tarx cannot restore a system
 	 * image -- everything lands owned by the extracting user.  Upgrade
@@ -1463,14 +1506,15 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 			   ((BLK - (stored % BLK)) % BLK));
 		return;
 	}
-	static char buf[1 << 16];
+	size_t cap;
+	char *buf = databuf(stored, &cap);
 	for (size_t k = 0; k < m->n; k++) {
 		if (lseek(fd, (off_t)m->e[k].off, SEEK_SET) < 0)
 			die("%s: seek to %llu: %s", path,
 			    (unsigned long long)m->e[k].off, strerror(errno));
 		uint64_t left = m->e[k].len;
 		while (left) {
-			size_t want = left > sizeof buf ? sizeof buf : (size_t)left;
+			size_t want = left > cap ? cap : (size_t)left;
 			if (used + want > stored)
 				die("%s: sparse map claims more data than the "
 				    "member stores", path);
@@ -1481,6 +1525,7 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 			used += want;
 		}
 	}
+	free(buf);
 	if (ftruncate(fd, (off_t)m->end) < 0) {
 		warn_("ftruncate %s: %s", path, strerror(errno));
 		failures++;

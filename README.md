@@ -916,6 +916,44 @@ exit 0 and the halting one not to, so the mechanism is a measurement in the
 suite and not a claim here; the other requires the flag to be in the
 Makefile. A grep on its own would be a weak check, and it is not on its own.
 
+### A buffer larger than its data turns the sanitiser off
+
+And ASan was deaf in a different way, which is the shape this collection has
+now found two dozen times and had never looked for here. Both data paths
+copied through `static char buf[1 << 16]`, and the create side read a symlink
+target into `char tgt[PATH_MAX]`. A 6-byte member goes through 64 KiB of
+buffer and a 10-byte link target into 4096 bytes, so a read one past the data
+lands tens of thousands of bytes inside a live allocation and no sanitiser has
+anything to say. Measured, not assumed: with a deliberate `buf[want]` read
+planted in `extract_data`, the ASan build extracts the member, prints nothing
+and exits 0.
+
+Every data path is sized to its data now: `databuf()` allocates the lesser of
+the member's size and 64 KiB, and the readlink buffer is the link's own length
+plus its NUL, with no slack, so a target that grew between the `lstat` and
+the `readlink` fills the buffer to its last byte and is caught instead of
+being quietly truncated. `make overread` builds tarx with the planted read and
+requires ASan to report a `heap-buffer-overflow` and exit 86, and it is a
+prerequisite of `make test` because a target nobody runs rots. With the fixed
+buffer put back, the same plant gives exit 0 and an empty stderr and the gate
+says so. `detect_leaks` stays on in that run and tarx is measured not to leak,
+so a leak cannot be mistaken for the planted read, which is how `rx`'s gate
+passed having seen nothing.
+
+The one 64 KiB buffer left is `skip_bytes`, which discards what it reads.
+Nothing ever looks at those bytes, so there is no "past the data" there to be
+blind to.
+
+Sizing the buffer to the member also moved a figure in the suite that had
+been right for the wrong reason. The `sp_overclaim` case, whose map claims
+64 KiB where the member stores 512 bytes, had been asserted to extract to 0
+bytes: with a 64 KiB buffer the first `want` was the whole claim, so the
+guard fired before anything was written. The first pass is now the 512 bytes
+the member really holds and the guard fires on the second, so the file is
+512 bytes. The rule was always "nothing past the stored size", and the check
+says that now rather than naming a constant that fell out of the buffer
+size. GNU tar's own answer to that archive is 65536 bytes.
+
 ## make test
 
 ```
@@ -1045,7 +1083,8 @@ reading pax `x`/`g` headers and GNU `L`/`K` members; reading the pax
 members in all four encodings (old `S` plus pax 0.0, 0.1 and 1.0); the
 two-zero-block terminator; `-f -` for pipes; `--strip-components=N` on
 extract; the full traversal-refusal set above. Clean under
-`-Wall -Wextra`, ASan, UBSan and Valgrind.
+`-Wall -Wextra`, ASan, UBSan and Valgrind, with `make overread` proving the
+sanitiser can still see a read one byte past a member's data.
 
 What does not work, honestly:
 

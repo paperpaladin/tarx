@@ -2251,9 +2251,20 @@ for bad in sp_trunc sp_overclaim sp_short; do
 	rm -rf "$TMP/spjail-g-$bad"
 done
 # The refusal has to be a refusal, not a partial extraction: nothing may be
-# written past the bytes the member actually stores.
-eq "malformed[sp_overclaim]: no data written past the stored size" \
-	"$(stat -c %s "$TMP/spjail-sp_overclaim/t" 2>/dev/null || echo missing)" "0"
+# written past the bytes the member actually stores.  That is 512 here, and
+# the figure this compared against was 0, which was true for a reason that
+# had nothing to do with the rule: the copy ran through a fixed 64 KiB
+# buffer, so the first `want` was the whole 64 KiB the map claims and the
+# guard fired before anything was written.  With the buffer sized to the
+# member the first pass is the 512 bytes the member really holds and the
+# guard fires on the second, so the file is 512 bytes and not 0.  GNU tar's
+# own answer here is 65536.
+spover=$(stat -c %s "$TMP/spjail-sp_overclaim/t" 2>/dev/null || echo missing)
+if [ "$spover" != missing ] && [ "$spover" -le 512 ]; then
+	ok "malformed[sp_overclaim]: no data written past the stored size"
+else
+	no "malformed[sp_overclaim]: $spover bytes written where the member stores 512"
+fi
 # ... and GNU tar must agree that sp_short is invalid, or we are refusing a
 # member the format allows.
 refute "GNU tar also rejects sp_short (oracle sanity)" \

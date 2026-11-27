@@ -1,3 +1,4 @@
 tarx
 *.o
 t/tmp*
+t/tarx-overread
