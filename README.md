@@ -146,13 +146,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 283 checks and prints which
+space from `stat -f` now, and the same clone runs 285 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 289 passed, 0 failed, in 52 seconds. The corpus is not
+`make && make test`: 291 passed, 0 failed, in 52 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -178,7 +178,7 @@ later run to find.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 283 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 285 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -535,15 +535,15 @@ sanity|sparse\['` over the names the real run had just passed. That is a
 required list read off the subject's own output, and it exempted by
 construction any check that rests on GNU tar without saying so in its name,
 with nothing in the suite able to say how many of those there were. The other
-77 names are written down in `t/run.sh` now and the stub run has to pass
+79 names are written down in `t/run.sh` now and the stub run has to pass
 exactly those and no others, which answers the question: none. Every one of
-the 77 is an absence, an exit status, a fact about the fixture tree, or a
+the 79 is an absence, an exit status, a fact about the fixture tree, or a
 tarx-to-tarx round trip, and each sits beside a sibling that does read the
 oracle and does go red. Adding a name to that list is a claim that the check
 does not read the oracle, so it is worth reading the check first.
 
 The set equality is also what makes the stub run prove it was a run. A stub
-run that died on line one passes none of the 77 and is named for it, rather
+run that died on line one passes none of the 79 and is named for it, rather
 than clearing a floor on how many failures it reported.
 
 The rest of the child's verdict is a gate, not a check. It exits 3 on the
@@ -559,7 +559,7 @@ them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
 replaced was "the child reported at least 50 failures" against a measured
 162, which is a count where the question is which checks went red. A fifth
 edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
-end already reports 0 against 289.
+end already reports 0 against 291.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -586,7 +586,7 @@ what makes the full run take about half of its fifty.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 86 of the 289 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 88 of the 291 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -598,7 +598,7 @@ no signal" cases are satisfied by every status under 128, which is why GNU
 tar's verdict now sits beside them; the rest are `assert`s on an exit status
 with a real comparison on the line below.
 
-So the shape is absent, and the 86 names are written down in `t/run.sh`, with
+So the shape is absent, and the 88 names are written down in `t/run.sh`, with
 the stub run having to satisfy exactly those. It was a ceiling, 76 at the
 time it was replaced, with a floor of 100 failures beneath it, and a ceiling
 cannot see a swap: planting a new check a do-nothing tarx satisfies (`assert
@@ -606,7 +606,7 @@ test -s` on an archive GNU tar wrote, which a mute tarx never touches) while
 deleting one of the others leaves the count where it was and the ceiling
 green, and the list names both sides of it.
 
-Forty of the 86 are not on the mute-oracle list above, and the
+Forty of the 88 are not on the mute-oracle list above, and the
 difference is the useful part: they are the `(oracle sanity)` checks, which
 ask what GNU tar put in a fixture and involve tarx nowhere, the `assert`s that
 read only an exit status, and the two absence checks for the archives
@@ -893,12 +893,28 @@ bytes exhaustively, and found nothing. That is a result and it is also why it
 is not in the suite: a negative sweep costs seven seconds every run for ever.
 
 `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 283 of the 289 under
+`TARX_SKIP_BIG=1`, so it runs 285 of the 291 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
 ninety lines below by the same README's own figure, which was also stale.) Valgrind is clean on
 create, list and extract too.
+
+For most of that time the UBSan half of it could not be heard. UBSan's
+default is to print the finding and carry on, so the process exits 0, and
+this suite reads what tarx prints on stdout and what it exits with. Measured
+rather than argued: with a negative shift exponent planted in `get_num`, on
+the header parse path, `make test-asan` reported 283 passed, 0 failed while
+every run of tarx wrote `runtime error: shift exponent -8 is negative` to
+stderr. The build asks for `-fno-sanitize-recover=all` now, and the same
+plant turns that run loudly red, 40-odd checks of it. The clean tree passes
+either way, which is exactly why the flag's absence was invisible.
+
+Two checks hold it rather than this paragraph. One compiles a three-line
+probe with a negative shift both ways and requires the recovering build to
+exit 0 and the halting one not to, so the mechanism is a measurement in the
+suite and not a claim here; the other requires the flag to be in the
+Makefile. A grep on its own would be a weak check, and it is not on its own.
 
 ## make test
 
@@ -1006,15 +1022,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 289 of the checks it has
+ok   the suite ran all 291 of the checks it has
 
-289 passed, 0 failed
+291 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 289 `ok` lines and takes
+(Elided with `...` for length. The full run prints 291 `ok` lines and takes
 about 52 seconds, half of it the 9 GiB member and most of the rest the two
-mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 283 tests, and `make
-test-asan` runs those 283
+mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 285 tests, and `make
+test-asan` runs those 285
 under `-fsanitize=address,undefined`.)
 
 ## Status

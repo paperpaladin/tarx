@@ -2849,6 +2849,54 @@ fi
 rm -rf "$TMP/spm" "$TMP/spm.tar" "$TMP/spmx"
 
 # ===================================================================== #
+# 8e. the sanitiser build has to be audible                              #
+# ===================================================================== #
+# UBSan's default is to print the finding and CARRY ON, so the process exits
+# 0 and a harness that compares output and exit status hears nothing.  Not
+# hypothetical here: with a negative shift exponent planted in get_num, on
+# the header parse path, `make test-asan` reported 283 passed, 0 failed while
+# every single run of tarx printed "runtime error: shift exponent -8 is
+# negative" to stderr.  ASan halts, UBSan does not, and the suite reads only
+# what tarx prints on stdout and what it exits with.
+#
+# Two checks rather than a sentence in the README.  The first is the
+# mechanism, compiled and run both ways so the claim is a measurement: the
+# same probe exits 0 without -fno-sanitize-recover=all and nonzero with it.
+# The second is that the Makefile's sanitiser build carries the flag, which
+# is the thing that would quietly rot.  A grep is a weak check on its own and
+# is not on its own: the first one says what the flag does.
+cat >"$TMP/ubprobe.c" <<'EOF'
+/* A negative shift exponent: undefined, and UBSan reports it at run time. */
+int main(int argc, char **argv)
+{
+	volatile int sh = -argc;
+	volatile unsigned v = 1u;
+	v = v << sh;
+	(void)argv;
+	return 0;
+}
+EOF
+ubcc=${CC:-gcc}
+if "$ubcc" -std=c11 -fsanitize=undefined -o "$TMP/ubprobe-recover" \
+	"$TMP/ubprobe.c" 2>/dev/null &&
+   "$ubcc" -std=c11 -fsanitize=undefined -fno-sanitize-recover=all \
+	-o "$TMP/ubprobe-halt" "$TMP/ubprobe.c" 2>/dev/null
+then
+	"$TMP/ubprobe-recover" >/dev/null 2>&1; ubr=$?
+	"$TMP/ubprobe-halt" >/dev/null 2>&1; ubh=$?
+	if [ "$ubr" -eq 0 ] && [ "$ubh" -ne 0 ]; then
+		ok "UBSan reports and continues by default, and halts with -fno-sanitize-recover"
+	else
+		no "UBSan reports and continues by default, and halts with -fno-sanitize-recover (recovering build exited $ubr, halting build $ubh)"
+	fi
+else
+	no "UBSan reports and continues by default, and halts with -fno-sanitize-recover (the probe did not compile)"
+fi
+assert "the sanitiser build asks UBSan to halt rather than carry on" \
+	grep -q -- '-fno-sanitize-recover=all' "$ROOT/Makefile"
+rm -f "$TMP/ubprobe.c" "$TMP/ubprobe-recover" "$TMP/ubprobe-halt"
+
+# ===================================================================== #
 # 9. the harness tested the way the code is                              #
 # ===================================================================== #
 # Can this suite tell "GNU tar agreed" from "GNU tar said nothing"?  It could
@@ -2975,6 +3023,8 @@ the mtime fixture is outside the fixed field's range
 the sparse fixture's holes are where the builder put them
 the special-member fixture has a FIFO and the two directory bits
 the stray detector finds a file beside the destination
+the sanitiser build asks UBSan to halt rather than carry on
+UBSan reports and continues by default, and halts with -fno-sanitize-recover
 ORACLEFREE
 	vacuous=$(comm -13 "$TMP/oracle.free" "$TMP/stub.passed" | tr '\n' ';')
 	stale=$(comm -23 "$TMP/oracle.free" "$TMP/stub.passed" | tr '\n' ';')
@@ -3127,6 +3177,8 @@ the mtime fixture is outside the fixed field's range
 the sparse fixture's holes are where the builder put them
 the special-member fixture has a FIFO and the two directory bits
 the stray detector finds a file beside the destination
+the sanitiser build asks UBSan to halt rather than carry on
+UBSan reports and continues by default, and halts with -fno-sanitize-recover
 MUTEXOK
 	mx_extra=$(comm -13 "$TMP/mutex.allowed" "$TMP/mutex.passed" | tr '\n' ';')
 	mx_gone=$(comm -23 "$TMP/mutex.allowed" "$TMP/mutex.passed" | tr '\n' ';')
@@ -3177,7 +3229,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=289
+want=291
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
