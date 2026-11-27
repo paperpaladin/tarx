@@ -902,6 +902,13 @@ static void mode_str(mode_t m, int type, char out[11])
 		out[3] = (m & 0100) ? 's' : 'S';
 	if (m & 02000)
 		out[6] = (m & 010) ? 's' : 'S';
+	/* The third of the three, which was missing: GNU tar lists a sticky
+	 * mode-1700 directory as drwx-----T and tarx listed drwx------.  Two
+	 * of the three bits had a line here and the sticky bit never did,
+	 * because the only member in the fixture tree carrying any of them is
+	 * a setuid regular file. */
+	if (m & 01000)
+		out[9] = (m & 01) ? 't' : 'T';
 	out[10] = '\0';
 }
 

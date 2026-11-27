@@ -290,10 +290,10 @@ python3 - "$TMP/tvwide.tar" <<'TVPY'
 import sys
 
 def mem(name, typ='0', size=0, uname='x', gname='x', uid=0, gid=0,
-        major=None, minor=None):
+        major=None, minor=None, mode=0o644):
     h = bytearray(512)
     h[0:len(name)] = name.encode()
-    h[100:108] = b'%07o\0' % 0o644
+    h[100:108] = b'%07o\0' % mode
     h[108:116] = b'%07o\0' % uid
     h[116:124] = b'%07o\0' % gid
     h[124:136] = b'%011o\0' % size
@@ -318,7 +318,18 @@ out = (mem('small', size=7)
        + mem('halfuname', uname='bob', gname='', uid=500, gid=500)
        + mem('dev/sda', '4', major=8, minor=0)
        + mem('dev/tty', '3', major=5, minor=1)
-       + mem('dev/big', '4', major=259, minor=131072))
+       + mem('dev/big', '4', major=259, minor=131072)
+       # The three special bits, each in both of its forms, since each is a
+       # letter that replaces an x in the mode string and the lower-case one
+       # needs the matching execute bit present.  tarx had a line for setuid
+       # and a line for setgid and none for sticky, so a mode-1700 directory
+       # listed as drwx------ where GNU tar lists drwx-----T.
+       + mem('suid-x', mode=0o4755)
+       + mem('suid-nox', mode=0o4655)
+       + mem('sgid-x', mode=0o2755)
+       + mem('sgid-nox', mode=0o2745)
+       + mem('sticky-x', mode=0o1777)
+       + mem('sticky-nox', mode=0o1776))
 open(sys.argv[1], 'wb').write(out + b'\0' * 1024)
 TVPY
 same_tv "wide owners, empty unames and device nodes list exactly as GNU does" \
@@ -427,6 +438,88 @@ same "tarx->GNU: >100 byte symlink target preserved (pax linkpath)" \
 	"$(readlink "$TMP/gx/tree/longsym")" "$(readlink "$TMP/tree/longsym")"
 same "tarx->tarx: >100 byte symlink target preserved" \
 	"$(readlink "$TMP/rt/tree/longsym")" "$(readlink "$TMP/tree/longsym")"
+
+# ===================================================================== #
+# 3b. a FIFO, a setgid directory and a sticky one                        #
+# ===================================================================== #
+# FIFOs are in the contract on both sides and tarx has the code for both, and
+# the fixture tree had no FIFO in it: nothing in the suite ever called
+# `mkfifo` or wrote a typeflag '6', so the 'p' in a `-tv` mode column had
+# never been printed either.  They are not in the main tree because
+# `diff -r --no-dereference` refuses to compare two FIFOs ("is a fifo while
+# file ... is a fifo", exit 1), which would turn every samedir claim in here
+# red, so this gets its own tree.
+#
+# The setgid and sticky directories are here for the other half of the same
+# gap: the bit-dropping rule is applied to directories and FIFOs as well as
+# to files, and the only check on it used one mode-4755 regular FILE.  That
+# is zipc's defect, where a mode rule reached files and not directories with
+# the assertion listing only `find -type f`.  Nothing was wrong in the code,
+# measured rather than assumed, and now there is something that would say so.
+#
+# The modes are 2700 and 1700 rather than 2775 and 1777 on purpose.  tarx does
+# not apply the umask and plain `tar -x` does, which is a divergence this
+# README documents, and a mode with any group or other bit in it measures that
+# divergence instead of the thing meant here: 1777 extracts as 0777 from tarx
+# and 0755 from GNU tar under the ordinary umask 022.
+mkdir -p "$TMP/spec/tree/sgid" "$TMP/spec/tree/sticky"
+chmod 2700 "$TMP/spec/tree/sgid"
+chmod 1700 "$TMP/spec/tree/sticky"
+mkfifo "$TMP/spec/tree/pipe" 2>/dev/null
+chmod 600 "$TMP/spec/tree/pipe" 2>/dev/null
+printf 'plain\n' >"$TMP/spec/tree/f"
+find "$TMP/spec/tree" -exec touch -h -d @1700000000 {} +
+# One line per entry, name, type and mode.  `find` and `stat` rather than
+# `find -printf`, since this machine's find is bfs.
+tmodes() {
+	(cd "$1" 2>/dev/null && find . -mindepth 1 | sort | while read -r p; do
+		printf '%s %s\n' "$p" "$(stat -c '%F %a' "$p")"
+	done)
+}
+# The fixture first: a filesystem or a container that cannot make a FIFO
+# would otherwise leave the three claims below comparing two ordinary trees.
+eq "the special-member fixture has a FIFO and the two directory bits" \
+	"$(tmodes "$TMP/spec/tree" | grep -c -e 'fifo 600' -e 'directory 2700' -e 'directory 1700')" 3
+
+(cd "$TMP/spec" && "$TARX" -cf ../spec-x.tar tree) 2>/dev/null
+rm -rf "$TMP/spec-xg" "$TMP/spec-xx"
+mkdir -p "$TMP/spec-xg" "$TMP/spec-xx"
+"$TARX" -xf "$TMP/spec-x.tar" -C "$TMP/spec-xx" >/dev/null 2>&1
+if oracle "GNU tar -xf, the reference extraction of tarx's special members" \
+	"$GNUTAR" -xf "$TMP/spec-x.tar" -C "$TMP/spec-xg"
+then
+	same "special: tarx's archive extracts to the same types and modes under both" \
+		"$(tmodes "$TMP/spec-xx")" "$(tmodes "$TMP/spec-xg")"
+fi
+same_tv "special: whole -tv listing of tarx's archive is byte-identical" \
+	"$TMP/spec-x.tar"
+# ... and the stored bits are the bits that went in, which the comparison
+# above cannot see, both extractions having dropped them.
+rm -rf "$TMP/spec-xp"; mkdir -p "$TMP/spec-xp"
+if oracle "GNU tar -xpf, to read the stored directory bits back" \
+	"$GNUTAR" -xpf "$TMP/spec-x.tar" -C "$TMP/spec-xp"
+then
+	same "special: tarx stored setgid, sticky and the FIFO verbatim (GNU -xp)" \
+		"$(tmodes "$TMP/spec-xp/tree")" "$(tmodes "$TMP/spec/tree")"
+fi
+# The other direction: GNU tar's archive of the same tree, read by tarx.
+rm -rf "$TMP/spec-gx" "$TMP/spec-gg"
+mkdir -p "$TMP/spec-gx" "$TMP/spec-gg"
+if oracle "GNU tar -cf, the special-member archive for the read direction" \
+	"$GNUTAR" -cf "$TMP/spec-g.tar" -C "$TMP/spec" tree
+then
+	"$TARX" -xf "$TMP/spec-g.tar" -C "$TMP/spec-gx" >/dev/null 2>&1
+	if oracle "GNU tar -xf, its own extraction of that archive" \
+		"$GNUTAR" -xf "$TMP/spec-g.tar" -C "$TMP/spec-gg"
+	then
+		same "special: GNU tar's archive extracts the same way through tarx" \
+			"$(tmodes "$TMP/spec-gx")" "$(tmodes "$TMP/spec-gg")"
+	fi
+	same_tv "special: whole -tv listing of GNU tar's archive is byte-identical" \
+		"$TMP/spec-g.tar"
+fi
+rm -rf "$TMP/spec" "$TMP/spec-x.tar" "$TMP/spec-g.tar" "$TMP/spec-xg" \
+	"$TMP/spec-xx" "$TMP/spec-xp" "$TMP/spec-gx" "$TMP/spec-gg"
 
 # ===================================================================== #
 # 4. long-path encodings: prefix split vs pax                           #
@@ -2880,6 +2973,7 @@ the escape detector finds a payload that IS there
 the fixture tree has all 40 members
 the mtime fixture is outside the fixed field's range
 the sparse fixture's holes are where the builder put them
+the special-member fixture has a FIFO and the two directory bits
 the stray detector finds a file beside the destination
 ORACLEFREE
 	vacuous=$(comm -13 "$TMP/oracle.free" "$TMP/stub.passed" | tr '\n' ';')
@@ -3031,6 +3125,7 @@ the escape detector finds a payload that IS there
 the fixture tree has all 40 members
 the mtime fixture is outside the fixed field's range
 the sparse fixture's holes are where the builder put them
+the special-member fixture has a FIFO and the two directory bits
 the stray detector finds a file beside the destination
 MUTEXOK
 	mx_extra=$(comm -13 "$TMP/mutex.allowed" "$TMP/mutex.passed" | tr '\n' ';')
@@ -3082,7 +3177,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=283
+want=289
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
