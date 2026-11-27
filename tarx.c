@@ -38,8 +38,18 @@
 #define BLK 512
 
 /* A pax extended header is attacker-controlled and length-prefixed, so it is
- * the one place a hostile archive can ask us to allocate.  Cap it. */
-#define PAX_MAX (1u << 20)
+ * the one place a hostile archive can ask us to allocate.  There used to be a
+ * 1 MiB cap here and read_data() died on anything above it.  GNU tar has no
+ * such cap: it lists a 256 MiB `path=` record without complaint, measured, so
+ * the cap was tarx refusing archives the oracle reads, and the suite could
+ * not see it because the largest pax payload it builds is a few hundred
+ * bytes.  Every value from 768 up to the 1048576 it was set to left the suite
+ * green; 640 turns 8 checks red.
+ *
+ * What is left of it is the guard against a record length overflowing while
+ * its digits are being read, which needs no number of its own: see
+ * pax_apply(), where a length longer than the payload is malformed anyway. */
+#define PAX_LEN_MAX (SIZE_MAX / 10 - 9)
 
 /* All ustar fields are fixed-width char arrays, so this struct has no padding
  * and sizeof == 512 on every ABI we care about. */
@@ -921,9 +931,10 @@ static void mode_str(mode_t m, int type, char out[11])
  * zeros, so a sparse member read here and written back is dense.  Upgrade
  * path: probe the source file with SEEK_HOLE/SEEK_DATA and emit 1.0.
  *
- * shortcut: a format-0.1 map arrives in a single pax record, so PAX_MAX caps
- * it at 1 MiB, which is about 30000 extents.  Ceiling: a more fragmented
- * member than that is refused, not misread.  Upgrade path: stream the pax
+ * shortcut: a format-0.1 map arrives in a single pax record and the record is
+ * buffered whole, so the map of a member fragmented into more extents than
+ * there is memory for is refused rather than misread; SP_MAX below caps the
+ * extent count at a million in any case.  Upgrade path: stream the pax
  * payload instead of buffering it whole. */
 
 /* A hostile archive picks this count.  16 bytes each, so a million entries is
@@ -1149,7 +1160,7 @@ static void parse_pax(const char *buf, size_t n, struct pax *px,
 			break;
 		size_t start = i, len = 0;
 		while (i < n && buf[i] >= '0' && buf[i] <= '9') {
-			if (len > PAX_MAX)
+			if (len > PAX_LEN_MAX)
 				goto malformed;
 			len = len * 10 + (size_t)(buf[i++] - '0');
 		}
@@ -1300,8 +1311,13 @@ malformed:
 /* Read `size` bytes of member data plus its block padding into a buffer. */
 static char *read_data(uint64_t size, size_t *outn)
 {
-	if (size > PAX_MAX)
-		die("header payload of %llu bytes is implausible",
+	/* What the member declares, with no ceiling of tarx's own: the
+	 * allocation failing, or the archive ending early, is what refuses an
+	 * implausible one, and both of those are clean deaths with a message.
+	 * A 1.5 MiB `path=` record and a 1.5 MiB 'L' name are both read and
+	 * listed by GNU tar and were both refused here. */
+	if (size > SIZE_MAX - 1)
+		die("header payload of %llu bytes does not fit in memory",
 		    (unsigned long long)size);
 	size_t n = (size_t)size;
 	char *buf = xmalloc(n + 1);

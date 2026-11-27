@@ -146,13 +146,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 273 checks and prints which
+space from `stat -f` now, and the same clone runs 277 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 279 passed, 0 failed, in 52 seconds. The corpus is not
+`make && make test`: 283 passed, 0 failed, in 52 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -178,7 +178,7 @@ later run to find.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 273 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 277 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -254,6 +254,26 @@ empty string", and tarx printed nothing at all where the owner goes. And a
 record beside an empty field, where the name has to win over the uid the
 empty field would otherwise produce. Reverting the record-wins rule turns
 three listings red, and removing the empty-name fallback turns seven.
+
+How big a header payload may be, which was a number tarx had invented. A pax
+header, and a GNU `L`/`K` name with it, was capped at 1 MiB and anything above
+it died with "header payload of N bytes is implausible". GNU tar has no such
+cap and lists a 256 MiB `path=` record without a word, measured, so the cap
+was a refusal with nothing behind it in exactly the direction that matters.
+The slack is the reason nothing saw it: the largest pax payload the rest of
+the suite builds is a few hundred bytes, so every setting from 768 up to the
+1048576 it was at left all 269 checks green, and 640 turns 8 of them red. A
+million values, one behaviour. What refuses an implausible payload now is the
+allocation failing or the archive ending early, both of which are clean
+deaths with a message, and the overflow guard on a record's own length digits
+stays, since a length longer than the payload is malformed regardless. Two
+hand-written 1.5 MiB cases, a `path=` record and an `L` name: both must be
+listed byte for byte against GNU tar's listing, and both must be refused on
+extraction with nothing written, since 1.5 MiB is also longer than any
+filesystem's `PATH_MAX` and GNU tar says "File name too long" per member.
+Putting the cap back turns the two listing checks red and leaves the two
+extraction checks green, which is the right way round: the refusal was never
+visible in what tar refuses, only in what it reads.
 
 Sparse members. GNU tar has written four sparse encodings over the years
 and the installed 1.35 can still produce all four, so the suite drives all
@@ -503,7 +523,7 @@ them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
 replaced was "the child reported at least 50 failures" against a measured
 162, which is a count where the question is which checks went red. A fifth
 edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
-end already reports 0 against 279.
+end already reports 0 against 283.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -530,7 +550,7 @@ what makes the full run take about half of its fifty.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 85 of the 279 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 85 of the 283 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -837,7 +857,7 @@ bytes exhaustively, and found nothing. That is a result and it is also why it
 is not in the suite: a negative sweep costs seven seconds every run for ever.
 
 `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 273 of the 279 under
+`TARX_SKIP_BIG=1`, so it runs 277 of the 283 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -950,15 +970,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 279 of the checks it has
+ok   the suite ran all 283 of the checks it has
 
-279 passed, 0 failed
+283 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 279 `ok` lines and takes
+(Elided with `...` for length. The full run prints 283 `ok` lines and takes
 about 52 seconds, half of it the 9 GiB member and most of the rest the two
-mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 273 tests, and `make
-test-asan` runs those 273
+mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 277 tests, and `make
+test-asan` runs those 277
 under `-fsanitize=address,undefined`.)
 
 ## Status
@@ -983,10 +1003,18 @@ What does not work, honestly:
   has no hole detection at all, so a 9 GiB hole is still archived as 9 GiB of
   literal zeros, and a sparse member read out of a GNU archive and written
   back by tarx comes out dense. That is the next item in PLAN.md.
-* A format-0.1 sparse map arrives in one pax record and the pax payload cap
-  is 1 MiB, so a member fragmented into more than roughly 30000 extents is
-  refused rather than read. 0.0 has the same cap over the whole record set.
-  1.0 and the old `S` header stream their maps and have no such limit.
+* A format-0.1 sparse map arrives in one pax record, and a pax header payload
+  is buffered whole rather than streamed, so a map too large to allocate is
+  refused rather than read. There is no longer a number in that sentence:
+  the 1 MiB cap that used to be here is gone, because GNU tar has none and
+  tarx was refusing archives GNU tar reads. `SP_MAX` still caps the extent
+  count at a million, which is 16 MB of map.
+* `SP_MAX` is a cap with slack in it and no check at its boundary. The
+  sparse fixtures have 8 extents and 2; the cap is 1048576. Testing it
+  honestly needs a well-formed map of a million extents, which is about
+  15 MB of decimal text built on every run, and GNU tar's answer to a map
+  that size has not been measured either. Said here rather than left as a
+  number nobody has looked at.
 * One sparse mutation survives and is left alone deliberately: keeping the
   zero-length entries in the map instead of dropping them. A zero-length
   extent makes the extractor seek and then write nothing, so the two versions

@@ -1299,6 +1299,96 @@ done
 rm -rf "$TMP/smap" "$TMP/smap.gnu" "$TMP/smap.tarx"
 
 # ===================================================================== #
+# 6i. a header payload larger than tarx was willing to allocate          #
+# ===================================================================== #
+# tarx capped a pax header payload, and an 'L'/'K' name with it, at 1 MiB and
+# died above that: "header payload of N bytes is implausible".  GNU tar has no
+# such cap.  It lists a 256 MiB `path=` record without a word, measured, so
+# the ceiling was tarx refusing archives the oracle reads, which is the
+# direction that matters when a limit is tightened.
+#
+# Nothing here could see it.  The largest pax payload the rest of the suite
+# builds is a few hundred bytes, so every value of the cap from 768 up to the
+# 1048576 it was set to left the suite green: a million values with no
+# observable difference between them.  640 turns 8 checks red, which is the
+# whole of the slack measured.  The fixtures are 1.5 MiB rather than 256 MiB
+# because the point is to be above any fixed ceiling, and a 3 MiB pair of
+# archives costs a tenth of a second.
+#
+# Listed by both and refused by both on extraction, since 1.5 MiB is also
+# longer than any filesystem's PATH_MAX: GNU tar says "File name too long" per
+# member and exits 2, so an archive this shape must reach a verdict and not a
+# crash in either direction.
+python3 - "$TMP/huge" <<'HUGEPY'
+import os, sys
+
+
+def hdr(name, typ, size):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % 0o644
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    if typ == 'L':
+        h[257:265] = b'ustar  \0'
+    else:
+        h[257:263] = b'ustar\0'
+        h[263:265] = b'00'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+def pad(b):
+    return b + b'\0' * (-len(b) % 512)
+
+
+out = sys.argv[1]
+os.makedirs(out, exist_ok=True)
+long_name = 'L' * (3 << 19)             # 1.5 MiB, over the old 1 MiB cap
+body = b'hi\n'
+member = hdr('placeholder', '0', len(body)) + pad(body)
+
+k, v = 'path', long_name
+base = len(k) + len(v) + 3
+n = base
+while True:
+    m = base + len(str(n))
+    if m == n:
+        break
+    n = m
+rec = b'%d %s=%s\n' % (n, k.encode(), v.encode())
+open(os.path.join(out, 'pax.tar'), 'wb').write(
+    hdr('PaxHeaders/x', 'x', len(rec)) + pad(rec) + member + b'\0' * 1024)
+
+nm = long_name.encode() + b'\0'
+open(os.path.join(out, 'gnul.tar'), 'wb').write(
+    hdr('././@LongLink', 'L', len(nm)) + pad(nm) + member + b'\0' * 1024)
+HUGEPY
+for huge in pax gnul; do
+	same_tv "huge[$huge]: a 1.5 MiB member name is listed, byte for byte" \
+		"$TMP/huge/$huge.tar"
+	rm -rf "$TMP/hugex" "$TMP/hugeg"; mkdir -p "$TMP/hugex" "$TMP/hugeg"
+	"$TARX" -xf "$TMP/huge/$huge.tar" -C "$TMP/hugex" >/dev/null 2>&1
+	hrc=$?
+	"$GNUTAR" -xf "$TMP/huge/$huge.tar" -C "$TMP/hugeg" >/dev/null 2>&1
+	hrcg=$?
+	hn=$(find "$TMP/hugex" -mindepth 1 | wc -l)
+	hng=$(find "$TMP/hugeg" -mindepth 1 | wc -l)
+	if [ "$hrc" -ge 1 ] && [ "$hrc" -lt 128 ] && [ "$hrcg" -ne 0 ] &&
+	   [ "$hn" -eq 0 ] && [ "$hng" -eq 0 ]; then
+		ok "huge[$huge]: both refuse to extract it and neither writes anything"
+	else
+		no "huge[$huge]: tarx rc=$hrc wrote $hn, GNU tar rc=$hrcg wrote $hng"
+	fi
+	rm -rf "$TMP/hugex" "$TMP/hugeg"
+done
+rm -rf "$TMP/huge"
+
+# ===================================================================== #
 # 6f. the framing of a pax record, which is not the same as its value    #
 # ===================================================================== #
 # The six bad-record cases above are all well-framed records holding a value
@@ -2992,7 +3082,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=279
+want=283
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
