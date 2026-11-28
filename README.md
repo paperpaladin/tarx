@@ -146,13 +146,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 285 checks and prints which
+space from `stat -f` now, and the same clone runs 287 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 291 passed, 0 failed, in 52 seconds. The corpus is not
+`make && make test`: 293 passed, 0 failed, in 52 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -178,7 +178,7 @@ later run to find.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 285 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 287 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -535,15 +535,15 @@ sanity|sparse\['` over the names the real run had just passed. That is a
 required list read off the subject's own output, and it exempted by
 construction any check that rests on GNU tar without saying so in its name,
 with nothing in the suite able to say how many of those there were. The other
-79 names are written down in `t/run.sh` now and the stub run has to pass
+81 names are written down in `t/run.sh` now and the stub run has to pass
 exactly those and no others, which answers the question: none. Every one of
-the 79 is an absence, an exit status, a fact about the fixture tree, or a
+the 81 is an absence, an exit status, a fact about the fixture tree, or a
 tarx-to-tarx round trip, and each sits beside a sibling that does read the
 oracle and does go red. Adding a name to that list is a claim that the check
 does not read the oracle, so it is worth reading the check first.
 
 The set equality is also what makes the stub run prove it was a run. A stub
-run that died on line one passes none of the 79 and is named for it, rather
+run that died on line one passes none of the 81 and is named for it, rather
 than clearing a floor on how many failures it reported.
 
 The rest of the child's verdict is a gate, not a check. It exits 3 on the
@@ -559,7 +559,7 @@ them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
 replaced was "the child reported at least 50 failures" against a measured
 162, which is a count where the question is which checks went red. A fifth
 edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
-end already reports 0 against 291.
+end already reports 0 against 293.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -586,7 +586,7 @@ what makes the full run take about half of its fifty.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 88 of the 291 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 88 of the 293 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -679,7 +679,8 @@ Five distinct checks, because there are five distinct attacks:
 | `../../escape`, `..` component | reject any path component equal to `..` |
 | symlink `link` -> `/etc`, then a member under `link/` | reject absolute symlink targets |
 | symlink `d/link` -> `../../escape` | walk the target from the link's own directory; reject if the depth ever goes below the extraction root |
-| member `sub/up` is a legal symlink to `..`, then member `sub/up/escape`, **nothing suspicious in either name** | `lstat` every parent component before creating it and refuse if any is a symlink; write files with `unlink` then `O_CREAT\|O_EXCL\|O_NOFOLLOW` so no open can ever resolve through a link |
+| member `sub/up` is a legal symlink to `..`, then member `sub/up/escape`, **nothing suspicious in either name** | walk the member's parents with `openat(O_DIRECTORY\|O_NOFOLLOW)` from a fd on the destination, so a component that is a symlink cannot be traversed, and do every operation with an `*at` call relative to that fd |
+| the same, but the symlink appears *while tarx is running*, between the check and the use | the fd names the inode, so there is nothing left to re-resolve; the deferred metadata pass re-walks the same way and refuses a directory that has become a symlink |
 
 Those five forbid. Nothing required tarx to ACCEPT anything, and a refusal
 needs an outside authority as much as an answer does: changing
@@ -729,6 +730,63 @@ in the suite notices.
 The checks run on the *final* name, after pax and GNU overrides are applied:
 the easiest way to get this wrong is to validate `header.name` and then let a
 pax `path=../escape` record replace it.
+
+### Extraction is rooted at a directory fd
+
+Every check above is about the destination as it was before tarx started. A
+writer who can create files in the destination while tarx runs does not have
+to beat it to the first check: an `lstat` of each component followed by an
+`open` of the whole path is a statement about what the `lstat` saw, and the
+path is resolved a second time at the open.
+
+That window was not theoretical and needed no scheduler trick to show, which
+is what made it worth converting the extraction path rather than reasoning
+about it. The archive holds the directory `a` and then the member `a/f`, and
+it arrives through a pipe, so the harness decides when the member's data turns
+up: tarx has created `a`, checked it, opened `a/f` and is blocked waiting for
+bytes. Replace `a` with a symlink to a directory outside the destination at
+that moment, and the deferred `chmod` at the end of extraction follows it.
+Measured, against the commit before the conversion: a directory outside the
+destination went from mode 0777 to the archive's 0700, exit 0, nothing said.
+
+So `-x` now opens the destination once, walks each member's parents with
+`openat(..., O_DIRECTORY|O_NOFOLLOW)`, and does every operation as an `*at`
+call relative to the fd it ends up with: `mkdirat`, `unlinkat`,
+`openat(O_CREAT|O_EXCL|O_NOFOLLOW)`, `symlinkat`, `linkat`, `mkfifoat`,
+`fchmod` and `futimens` on the open fd, `utimensat` with
+`AT_SYMLINK_NOFOLLOW` where there is no fd to use. An fd names an inode, so
+nothing swapped at a path afterwards can redirect an operation that is
+already relative to it. The deferred directory pass re-walks the same way and
+sets the mode and mtime on a fd it opened itself, and a directory that has
+become a symlink since ends that walk with a refusal rather than a `chmod`
+somewhere else. A hard link's target is resolved the same way with directory
+creation turned off, since a target that is not there is an error and not a
+reason to make directories for it.
+
+Linux answers `O_DIRECTORY|O_NOFOLLOW` on a symlink to a directory with
+`ENOTDIR` rather than `ELOOP`, so which of the two things is in the way is
+read back with `fstatat` rather than inferred from the errno. Without that
+the refusals for the symlink cases said "is not a directory", which is true
+of a symlink only in the sense that matters to `openat`.
+
+Two checks, and the second is the one that makes the first mean anything.
+The pipe reproducer above must end in a refusal with the outside directory's
+mode, mtime and contents all unchanged. And the syscalls of an ordinary
+extraction are read back from outside with `strace`: not one path-based
+mutating call (`chmod`, `mkdir`, `unlink`, `symlink`, `link`, `mkfifo`,
+`utimes`) may appear, and every `*at` call that creates or changes something
+must name a single component relative to a numeric directory fd rather than
+`AT_FDCWD`. 61 such calls in the fixture tree's extraction, every one of them
+relative to a fd. Adding a resolver and leaving the old calls beside it would
+pass every behavioural check in the suite, because both answer the same way
+on a destination nobody is touching, which is why the property is observed
+rather than reported by tarx about itself. Against the previous commit's
+binary the first check names the mode change and the second names
+`chmod("tree/PPP...")` and an `openat` relative to `AT_FDCWD`.
+
+`strace` is an instrument rather than an oracle, so a machine without it
+loses that one check, prints two `skip` lines saying which, and subtracts it
+from the expected count.
 
 ### The test that proves it
 
@@ -893,7 +951,7 @@ bytes exhaustively, and found nothing. That is a result and it is also why it
 is not in the suite: a negative sweep costs seven seconds every run for ever.
 
 `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 285 of the 291 under
+`TARX_SKIP_BIG=1`, so it runs 287 of the 293 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -1060,15 +1118,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 291 of the checks it has
+ok   the suite ran all 293 of the checks it has
 
-291 passed, 0 failed
+293 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 291 `ok` lines and takes
+(Elided with `...` for length. The full run prints 293 `ok` lines and takes
 about 52 seconds, half of it the 9 GiB member and most of the rest the two
-mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 285 tests, and `make
-test-asan` runs those 285
+mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 287 tests, and `make
+test-asan` runs those 287
 under `-fsanitize=address,undefined`.)
 
 ## Status

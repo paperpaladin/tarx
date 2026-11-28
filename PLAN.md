@@ -300,12 +300,39 @@ Ranked, strongest first.
       GNU tar does.
       remains: member-name selection on extract, which is the other half of
       this item and has no code yet.
-- [ ] replace the lexical symlink-escape analysis with `openat`-relative
-      extraction rooted at a destination fd
+- [x] replace the per-component `lstat` with `openat`-relative extraction
+      rooted at a destination fd
       why: lexical analysis plus per-component `lstat` is correct but
       TOCTOU-racy against a concurrent writer in the destination; an
       `O_PATH` root fd and `openat` everywhere makes escape structurally
       impossible, not checked.
+      done: the whole extraction path at once, which is what it wanted. `-x`
+      opens the destination, walks each member's parents with
+      `openat(O_DIRECTORY|O_NOFOLLOW)` and does every operation as an `*at`
+      call relative to the fd it ends with, with `fchmod`/`futimens` on the
+      open fd where there is one. The lexical name checks stay: they are
+      about what GNU tar refuses, which is a different question.
+      It had been left unsliced on the reasoning that a lexical check plus
+      `lstat` and an `openat` rewrite refuse and accept exactly the same
+      archives, so there was no observable behaviour to check. That was
+      wrong, and the thing that settled it was a reproducer rather than an
+      argument: feed the archive through a PIPE and the harness decides when
+      a member's data arrives, so a writer in the destination can swap a
+      directory for a symlink after tarx has checked and created it. The
+      deferred `chmod` at the end of extraction then followed it and set the
+      mode of a directory outside the destination, exit 0 and no diagnostic.
+      No strace, no gdb, no timing.
+      Two checks. That reproducer, which must end in a refusal with the
+      outside directory's mode, mtime and contents unchanged; and the
+      syscalls of an ordinary extraction read back with `strace`, where no
+      path-based mutating call may appear at all and every `*at` call must
+      name one component relative to a numeric directory fd. The second is
+      there because a resolver added beside the old calls would pass every
+      behavioural check in the suite: both answer the same way on a
+      destination nobody is touching. 61 such calls in the fixture tree's
+      extraction. Both watched red against the previous commit's binary.
+      `strace` is an instrument rather than an oracle, so a machine without
+      it loses that one check loudly and subtracts it from the count.
 - [x] `--list-verbose` time zone and locale handling to match GNU byte for
       byte, then diff the two listings in the harness
       why: right now the harness compares member *sets*, not the full `-tv`

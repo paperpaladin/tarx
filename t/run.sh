@@ -2056,6 +2056,169 @@ same_tv "lookalike names: whole -tv listing is byte-identical" "$TMP/legal.tar"
 rm -rf "$TMP/legal-x" "$TMP/legal-g" "$TMP/legal.tar"
 
 # ===================================================================== #
+# 7b. a component swapped DURING the extraction                          #
+# ===================================================================== #
+# Every check above tests the state of the destination as it was before tarx
+# started.  A writer who can create files in the destination while tarx runs
+# does not have to beat it to the first check: an `lstat` on each component
+# followed by an `open` of the whole path is a statement about the state the
+# lstat saw, and the path is resolved again at the open.
+#
+# This needs no scheduler trick to show, which is what makes it a check and
+# not an argument.  The archive holds the directory "a" and then the member
+# "a/f", and it arrives through a PIPE, so the harness decides when the
+# member's data turns up: tarx has already created "a", checked it, opened
+# "a/f" and is blocked waiting for bytes.  Replace "a" with a symlink to a
+# directory outside the destination at that moment and the deferred chmod at
+# the end of extraction follows it.  Measured against the code before this
+# section existed: a directory outside the destination went from mode 0777 to
+# the archive's 0700, exit 0, no diagnostic.
+#
+# The fix is that extraction is rooted at a fd and every operation is an *at
+# call relative to a parent fd opened one component at a time with
+# O_NOFOLLOW, so the swap cannot redirect anything and the deferred metadata
+# pass refuses the member instead.
+if python3 - "$TARX" "$TMP/toctou" >"$TMP/toctou.out" 2>&1 <<'TOCPY'
+import os, subprocess, sys, time
+tarx, root = sys.argv[1], sys.argv[2]
+
+
+def hdr(name, typ='0', size=0, mode=0o644):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % mode
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+os.makedirs(root + '/dest')
+os.makedirs(root + '/outside')
+os.chmod(root + '/outside', 0o777)
+os.mkdir(root + '/elsewhere')          # somewhere to park the real directory
+before = os.stat(root + '/outside')
+
+p = subprocess.Popen([tarx, '-xf', '-', '-C', root + '/dest'],
+                     stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+p.stdin.write(hdr('a/', '5', 0, 0o700) + hdr('a/f', '0', 1024))
+p.stdin.write(b'Z' * 512)              # half the member's data
+p.stdin.flush()
+time.sleep(0.3)                        # tarx is blocked on the other half
+assert os.path.isdir(root + '/dest/a'), 'tarx has not created the directory'
+os.rename(root + '/dest/a', root + '/elsewhere/a')
+os.symlink('../outside', root + '/dest/a')
+p.stdin.write(b'Z' * 512 + b'\0' * 1024)
+p.stdin.close()
+err = p.stderr.read().decode()
+rc = p.wait()
+
+after = os.stat(root + '/outside')
+problems = []
+if after.st_mode != before.st_mode:
+    problems.append('outside mode %o became %o'
+                    % (before.st_mode & 0o7777, after.st_mode & 0o7777))
+if after.st_mtime != before.st_mtime:
+    problems.append('outside mtime %d became %d'
+                    % (before.st_mtime, after.st_mtime))
+if os.listdir(root + '/outside'):
+    problems.append('outside holds %r' % os.listdir(root + '/outside'))
+if rc == 0:
+    problems.append('exit 0, and the swap went unmentioned')
+if 'REFUSING' not in err:
+    problems.append('no REFUSING line: %r' % err.strip()[:120])
+assert not problems, '; '.join(problems)
+print('swap refused: rc=%d, %r' % (rc, err.strip()[:60]))
+TOCPY
+then
+	ok "a component swapped mid-extraction cannot redirect the deferred chmod"
+else
+	no "a component swapped mid-extraction cannot redirect the deferred chmod: $(tail -c 300 "$TMP/toctou.out" | tr '\n' ' ')"
+fi
+rm -rf "$TMP/toctou" "$TMP/toctou.out"
+
+# And the other half of the same claim, which a behavioural check cannot
+# make: that the extraction really goes through the fd-rooted path.  Adding a
+# resolver and keeping the old calls beside it would pass every check above,
+# because both answer the same way on a destination nobody is touching.  So
+# the syscalls are read back from outside, with strace: an extraction may not
+# use a path-based mutating call at all (chmod, mkdir, unlink, symlink, link,
+# mkfifo, utimes), and every *at call that creates or changes something must
+# name ONE component relative to a numeric directory fd rather than
+# AT_FDCWD.  That is the property the conversion is for, and it is not
+# something tarx reports about itself.
+STRACE_RAN=0
+if command -v strace >/dev/null 2>&1; then
+	STRACE_RAN=1
+	rm -rf "$TMP/stx"; mkdir -p "$TMP/stx"
+	strace -f -o "$TMP/strace.log" -e trace=%file \
+		"$TARX" -xf "$TMP/x.tar" -C "$TMP/stx" >/dev/null 2>&1
+	if python3 - "$TMP/strace.log" >"$TMP/strace.out" 2>&1 <<'STPY'
+import re, sys
+log = open(sys.argv[1], errors='replace').read().splitlines()
+# The calls that create or change something on disk.
+AT = ('openat', 'mkdirat', 'unlinkat', 'symlinkat', 'linkat', 'mkfifoat',
+      'mknodat', 'utimensat', 'fchmodat', 'fchownat', 'renameat', 'renameat2')
+PLAIN = ('chmod', 'chown', 'mkdir', 'unlink', 'rmdir', 'symlink', 'link',
+         'mkfifo', 'utimes', 'utime', 'rename', 'creat', 'truncate')
+bad, counted = [], 0
+for line in log:
+    # strace -f -o writes a bare pid in front of each line.
+    m = re.match(r'(?:\[?pid\s*)?\d*\]?\s*(\w+)\((.*)', line)
+    if not m:
+        continue
+    call, rest = m.group(1), m.group(2)
+    if call in PLAIN:
+        bad.append('path-based call: ' + line.strip()[:90])
+        continue
+    if call not in AT:
+        continue
+    args = rest.split(', ')
+    if call == 'openat' and 'O_CREAT' not in rest:
+        continue           # reading a locale file is not our business
+    if len(args) < 2:
+        continue
+    dirfd, path = args[0], args[1]
+    if path == 'NULL':
+        continue           # futimens(fd) is utimensat(fd, NULL, ...)
+    if call in ('symlinkat',):
+        # symlinkat(target, dirfd, newpath): the target is a string we store
+        # verbatim, not a path we resolve.
+        if len(args) < 3:
+            continue
+        dirfd, path = args[1], args[2]
+    paths = [(dirfd, path)]
+    if call == 'linkat' and len(args) >= 4:
+        paths = [(args[0], args[1]), (args[2], args[3])]
+    for d, pth in paths:
+        pth = pth.strip('"')
+        counted += 1
+        if d == 'AT_FDCWD':
+            bad.append('%s relative to AT_FDCWD: %s' % (call, pth))
+        elif '/' in pth:
+            bad.append('%s names more than one component: %s' % (call, pth))
+assert counted > 20, 'only %d mutating calls seen: strace saw nothing' % counted
+assert not bad, '%d of %d: %r' % (len(bad), counted, bad[:4])
+print('%d mutating syscalls, every one relative to a directory fd' % counted)
+STPY
+	then
+		ok "every mutating syscall of an extraction names one component under a directory fd"
+	else
+		no "every mutating syscall of an extraction names one component under a directory fd: $(tail -c 300 "$TMP/strace.out" | tr '\n' ' ')"
+	fi
+	rm -rf "$TMP/stx" "$TMP/strace.log" "$TMP/strace.out"
+else
+	echo "skip strace (not installed): the syscall-level check for the"
+	echo "skip fd-rooted extraction did not run"
+fi
+
+# ===================================================================== #
 # 8. hostile / malformed input must not crash                           #
 # ===================================================================== #
 head -c 300 "$TMP/x.tar" >"$TMP/trunc_hdr.tar"
@@ -2957,7 +3120,9 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	stub_fail=$(sed -n 's/^[0-9]* passed, \([0-9]*\) failed$/\1/p' "$TMP/stub.out")
 	sed -n 's/^ok   //p' "$TMP/stub.out" | sort >"$TMP/stub.passed"
 	sort >"$TMP/oracle.free" <<'ORACLEFREE'
+a component swapped mid-extraction cannot redirect the deferred chmod
 archive ends with two 512-byte zero blocks
+every mutating syscall of an extraction names one component under a directory fd
 fifteen hostile archives, no more and no fewer
 long paths use the right encodings
 malformed[random]: exits cleanly (rc=2), no signal
@@ -3240,8 +3405,11 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=291
+want=293
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
+# The syscall-level check needs strace, which is an instrument rather than an
+# oracle, so a machine without it loses that one check and says so.
+[ "$STRACE_RAN" = 1 ] || want=$((want - 1))
 # Section 9 holds four counted checks and the rest of its verdict is a direct
 # exit.  This subtracted two for three of them before the third moved.  The
 # child run that reaches it is always red for other reasons, so the arithmetic

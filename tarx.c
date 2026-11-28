@@ -826,6 +826,104 @@ static void do_create(int argc, char **argv)
 /* read: list and extract						 */
 /* ===================================================================== */
 
+/* Extraction is rooted at a directory fd, and every file operation in it is
+ * an *at call relative to the parent directory this function opens.
+ *
+ * It replaces a walk that lstat'd each component and then let open(2) resolve
+ * the whole path again, which is correct about the state it saw and says
+ * nothing about the state at the moment of the open.  That window is not
+ * theoretical and did not need a scheduler trick to show: an archive of the
+ * directory "a" and then the member "a/f", fed through a pipe so the data
+ * arrives late, lets a writer in the destination replace "a" with a symlink
+ * to somewhere outside while tarx is blocked on the member's data.  The
+ * deferred chmod at the end of extraction then followed it and set the mode
+ * of a directory outside the destination, exit 0 and no diagnostic.
+ *
+ * An fd names an inode, so nothing swapped at a path afterwards can
+ * redirect an operation already relative to it, and O_NOFOLLOW on every
+ * component means a component that IS a symlink is refused rather than
+ * traversed.  `walked` counts the components opened this way: the harness
+ * reads it back through strace, because a second implementation that is not
+ * actually wired in agrees with the first about everything. */
+static int rootfd = -1;
+static unsigned long walked;
+
+/* Linux answers O_DIRECTORY|O_NOFOLLOW on a symlink that points at a
+ * directory with ENOTDIR rather than ELOOP, so which of the two things is in
+ * the way is read back rather than inferred from the errno. */
+static int is_symlink_at(int dfd, const char *comp)
+{
+	struct stat st;
+	return fstatat(dfd, comp, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+	    S_ISLNK(st.st_mode);
+}
+
+/* Open the parent directory of `rel` relative to the root, creating missing
+ * components when `create` is set.  Returns a fd the caller closes, with
+ * *base set to a copy of the last component, or -1 having refused.  `member`
+ * is the name to put in that refusal, which is the name as the archive gave
+ * it rather than the stripped one. */
+static int open_parent(const char *rel, const char *member, char **base,
+		       int create)
+{
+	char *tmp = xstrdup(rel);
+	size_t l = strlen(tmp);
+	while (l > 1 && tmp[l - 1] == '/')	/* a directory member's own '/' */
+		tmp[--l] = '\0';
+	int dfd = dup(rootfd);
+	if (dfd < 0)
+		die("dup: %s", strerror(errno));
+	char *p = tmp;
+	for (;;) {
+		char *slash = strchr(p, '/');
+		if (!slash)
+			break;
+		*slash = '\0';
+		/* "" from a doubled slash and "." from "./a" or "b/./c" are
+		 * components GNU tar walks straight past, and the archive of
+		 * lookalike names in the harness holds both. */
+		if (*p && !(p[0] == '.' && p[1] == '\0')) {
+			int nfd = openat(dfd, p, O_RDONLY | O_DIRECTORY |
+					 O_NOFOLLOW | O_CLOEXEC);
+			walked++;
+			if (nfd < 0 && errno == ENOENT && create) {
+				if (mkdirat(dfd, p, 0755) < 0 &&
+				    errno != EEXIST) {
+					warn_("mkdir %s: %s", rel,
+					      strerror(errno));
+					failures++;
+					close(dfd);
+					free(tmp);
+					return -1;
+				}
+				nfd = openat(dfd, p, O_RDONLY | O_DIRECTORY |
+					     O_NOFOLLOW | O_CLOEXEC);
+				walked++;
+			}
+			if (nfd < 0) {
+				int err = errno;
+				if (err == ELOOP || err == ENOTDIR)
+					refuse(member, is_symlink_at(dfd, p)
+					       ? "parent component is a symlink"
+					       : "parent component is not a directory");
+				else {
+					warn_("%s: %s", rel, strerror(err));
+					failures++;
+				}
+				close(dfd);
+				free(tmp);
+				return -1;
+			}
+			close(dfd);
+			dfd = nfd;
+		}
+		p = slash + 1;
+	}
+	*base = xstrdup(*p ? p : ".");
+	free(tmp);
+	return dfd;
+}
+
 struct defer {			/* dir modes/times applied after the contents */
 	char *path;
 	mode_t mode;
@@ -866,58 +964,72 @@ static mode_t safe_mode(uint64_t m)
 	return (mode_t)(m & (root ? 07777 : 00777));
 }
 
-static void set_times(const char *path, time_t mtime)
+/* mtime on a name relative to its parent's fd, never following a symlink. */
+static void set_times_at(int pfd, const char *base, time_t mtime)
 {
 	struct timespec ts[2];
 	ts[0].tv_sec = mtime;
 	ts[0].tv_nsec = 0;
 	ts[1] = ts[0];
-	utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW);
+	utimensat(pfd, base, ts, AT_SYMLINK_NOFOLLOW);
+}
+
+/* ... and on an open fd, which cannot be redirected at all. */
+static void set_times_fd(int fd, time_t mtime)
+{
+	struct timespec ts[2];
+	ts[0].tv_sec = mtime;
+	ts[0].tv_nsec = 0;
+	ts[1] = ts[0];
+	futimens(fd, ts);
 }
 
 static void flush_defers(void)
 {
-	/* Reverse order: a parent may be mode 0500, so children must be done. */
+	/* Reverse order: a parent may be mode 0500, so children must be done.
+	 *
+	 * The directory is re-opened by walking its name from the root with
+	 * O_NOFOLLOW on every component, and the mode and mtime are set on
+	 * that fd.  This is where the TOCTOU escape was: `chmod(path)` at the
+	 * end of extraction follows a symlink, and a writer in the
+	 * destination has the whole of the extraction to put one where a
+	 * directory used to be.  Measured, with a pipe for a clock: a
+	 * directory outside the destination went from 0777 to the archive's
+	 * 0700, exit 0, nothing said.  A swapped component now ends the walk
+	 * with ELOOP and the member is refused. */
 	for (size_t i = ndef; i-- > 0;) {
-		chmod(defs[i].path, defs[i].mode);
-		set_times(defs[i].path, defs[i].mtime);
+		char *base = NULL;
+		int pfd = open_parent(defs[i].path, defs[i].path, &base, 0);
+		if (pfd >= 0) {
+			int dfd = openat(pfd, base, O_RDONLY | O_DIRECTORY |
+					 O_NOFOLLOW | O_CLOEXEC);
+			walked++;
+			if (dfd < 0) {
+				int err = errno;
+				if ((err == ELOOP || err == ENOTDIR) &&
+				    is_symlink_at(pfd, base))
+					refuse(defs[i].path,
+					       "directory was replaced by a symlink during extraction");
+				else {
+					warn_("%s: %s", defs[i].path,
+					      strerror(err));
+					failures++;
+				}
+			} else {
+				if (fchmod(dfd, defs[i].mode) < 0) {
+					warn_("chmod %s: %s", defs[i].path,
+					      strerror(errno));
+					failures++;
+				}
+				set_times_fd(dfd, defs[i].mtime);
+				close(dfd);
+			}
+			close(pfd);
+			free(base);
+		}
 		free(defs[i].path);
 	}
 	ndef = 0;
-}
-
-/* Create the parent directories of `path`, refusing to walk through an
- * existing symlink.  Without this check a two-member archive wins: member one
- * is the symlink "a" -> "/tmp", member two is the plain file "a/b", and every
- * purely lexical path check in the world passes it. */
-static int ensure_dirs(const char *path)
-{
-	char *tmp = xstrdup(path);
-	int ok = 1;
-	for (char *s = tmp; *s; s++) {
-		if (*s != '/' || s == tmp)
-			continue;
-		*s = '\0';
-		struct stat st;
-		if (lstat(tmp, &st) == 0) {
-			if (S_ISLNK(st.st_mode)) {
-				refuse(path, "parent component is a symlink");
-				ok = 0;
-			} else if (!S_ISDIR(st.st_mode)) {
-				refuse(path, "parent component is not a directory");
-				ok = 0;
-			}
-		} else if (mkdir(tmp, 0755) < 0 && errno != EEXIST) {
-			warn_("mkdir %s: %s", tmp, strerror(errno));
-			failures++;
-			ok = 0;
-		}
-		*s = '/';
-		if (!ok)
-			break;
-	}
-	free(tmp);
-	return ok;
 }
 
 static void mode_str(mode_t m, int type, char out[11])
@@ -1391,16 +1503,21 @@ static void skip_data(uint64_t size)
 	skip_bytes(size + ((BLK - (size % BLK)) % BLK));
 }
 
-static void extract_data(const char *path, uint64_t size, mode_t mode)
+static void extract_data(int pfd, const char *base, const char *path,
+			 uint64_t size, mode_t mode, time_t mtime)
 {
-	/* unlink() does not follow symlinks, so this both gives overwrite
+	/* unlinkat() does not follow symlinks, so this both gives overwrite
 	 * semantics and guarantees the O_EXCL open below cannot be aimed
-	 * through a pre-existing link.  O_NOFOLLOW is belt and braces. */
-	if (unlink(path) < 0 && errno != ENOENT && errno != EISDIR) {
+	 * through a pre-existing link.  O_NOFOLLOW is belt and braces, and
+	 * `base` is one component relative to pfd, so nothing in the path
+	 * above it is resolved here at all. */
+	if (unlinkat(pfd, base, 0) < 0 && errno != ENOENT && errno != EISDIR) {
 		warn_("unlink %s: %s", path, strerror(errno));
 		failures++;
 	}
-	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	int fd = openat(pfd, base,
+			O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+			0600);
 	if (fd < 0) {
 		warn_("%s: %s", path, strerror(errno));
 		failures++;
@@ -1424,17 +1541,23 @@ static void extract_data(const char *path, uint64_t size, mode_t mode)
 		left -= want;
 	}
 	free(buf);
-	close(fd);
 	/* shortcut: no chown/fchown.  Ceiling: tarx cannot restore a system
 	 * image -- everything lands owned by the extracting user.  Upgrade
 	 * path: attempt fchown when geteuid()==0 (or --numeric-owner is given)
 	 * and warn, not fail, on EPERM. */
+	/* Mode and mtime on the fd rather than on the name: the file is
+	 * already open, so there is no second resolution to race. */
+	if (fchmod(fd, mode) < 0) {
+		warn_("chmod %s: %s", path, strerror(errno));
+		failures++;
+	}
+	set_times_fd(fd, mtime);
+	close(fd);
 	size_t pad = (size_t)((BLK - (size % BLK)) % BLK);
 	if (pad) {
 		char junk[BLK];
 		xread(afd, junk, pad);
 	}
-	chmod(path, mode);
 }
 
 /* The sparse-1.0 map is decimal ASCII at the front of the member data:
@@ -1490,15 +1613,18 @@ static uint64_t sp_read_v1(struct smap *m, uint64_t stored)
  * set the final length with ftruncate so a file that ENDS in a hole gets the
  * hole.  Whether the filesystem stores the gaps as holes is its business; the
  * bytes are identical either way. */
-static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
-			   struct smap *m, mode_t mode)
+static void extract_sparse(int pfd, const char *base, const char *path,
+			   uint64_t stored, uint64_t used,
+			   struct smap *m, mode_t mode, time_t mtime)
 {
 	sp_check(m, path);
-	if (unlink(path) < 0 && errno != ENOENT && errno != EISDIR) {
+	if (unlinkat(pfd, base, 0) < 0 && errno != ENOENT && errno != EISDIR) {
 		warn_("unlink %s: %s", path, strerror(errno));
 		failures++;
 	}
-	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	int fd = openat(pfd, base,
+			O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+			0600);
 	if (fd < 0) {
 		warn_("%s: %s", path, strerror(errno));
 		failures++;
@@ -1530,9 +1656,13 @@ static void extract_sparse(const char *path, uint64_t stored, uint64_t used,
 		warn_("ftruncate %s: %s", path, strerror(errno));
 		failures++;
 	}
+	if (fchmod(fd, mode) < 0) {
+		warn_("chmod %s: %s", path, strerror(errno));
+		failures++;
+	}
+	set_times_fd(fd, mtime);
 	close(fd);
 	skip_bytes(stored - used + ((BLK - (stored % BLK)) % BLK));
-	chmod(path, mode);
 }
 
 static void do_read(int extract)
@@ -1540,6 +1670,15 @@ static void do_read(int extract)
 	struct pax px = { NULL, NULL, -1, 0, 0, -1, -1, NULL, NULL };
 	struct smap sp = { NULL, 0, 0, 0, 0, 0, 0 };
 	int saw_any = 0;
+
+	/* The destination, after any -C chdir, as a fd.  Every extraction
+	 * below is relative to it: see open_parent(). */
+	if (extract) {
+		rootfd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (rootfd < 0)
+			die("cannot open the destination directory: %s",
+			    strerror(errno));
+	}
 
 	for (;;) {
 		struct tarhdr h;
@@ -1854,7 +1993,9 @@ static void do_read(int extract)
 				lname = sl;
 			}
 		}
-		if (!ensure_dirs(clean)) {
+		char *base = NULL;
+		int pfd = open_parent(clean, name, &base, 1);
+		if (pfd < 0) {
 			skip_data(size);
 			goto next;
 		}
@@ -1866,14 +2007,16 @@ static void do_read(int extract)
 
 		switch (type) {
 		case T_DIR:
-			if (mkdir(clean, 0700) < 0 && errno != EEXIST) {
+			if (mkdirat(pfd, base, 0700) < 0 && errno != EEXIST) {
 				warn_("mkdir %s: %s", clean, strerror(errno));
 				failures++;
 				break;
 			}
 			{
 				struct stat st;
-				if (lstat(clean, &st) == 0 && S_ISLNK(st.st_mode)) {
+				if (fstatat(pfd, base, &st,
+					    AT_SYMLINK_NOFOLLOW) == 0 &&
+				    S_ISLNK(st.st_mode)) {
 					refuse(name, "existing path is a symlink");
 					break;
 				}
@@ -1884,39 +2027,53 @@ static void do_read(int extract)
 		case T_CONT:
 			if (sp.have) {
 				uint64_t used = sp.v1 ? sp_read_v1(&sp, size) : 0;
-				extract_sparse(clean, size, used, &sp,
-					       safe_mode(mode));
+				extract_sparse(pfd, base, clean, size, used,
+					       &sp, safe_mode(mode),
+					       (time_t)mtime);
 			} else {
-				extract_data(clean, size, safe_mode(mode));
+				extract_data(pfd, base, clean, size,
+					     safe_mode(mode), (time_t)mtime);
 			}
-			set_times(clean, (time_t)mtime);
 			break;
 		case T_SYM:
-			(void)unlink(clean);	/* overwrite; symlink() reports real errors */
-			if (symlink(lname, clean) < 0) {
+			/* overwrite; symlinkat() reports real errors */
+			(void)unlinkat(pfd, base, 0);
+			if (symlinkat(lname, pfd, base) < 0) {
 				warn_("symlink %s: %s", clean, strerror(errno));
 				failures++;
 			} else {
-				set_times(clean, (time_t)mtime);
+				set_times_at(pfd, base, (time_t)mtime);
 			}
 			break;
-		case T_LNK:
-			(void)unlink(clean);
-			/* On Linux link() does not resolve a symlinked target,
-			 * so a hostile "link to a-symlink-to-/etc/passwd" gets
-			 * a link to the symlink, not to the file. */
-			if (link(lname, clean) < 0) {
+		case T_LNK: {
+			/* A hard link's target is another member name, so it
+			 * is resolved from the root the same way, with
+			 * create off: a target that is not there is an error
+			 * and not a reason to make directories for it.  On
+			 * Linux linkat() without AT_SYMLINK_FOLLOW does not
+			 * resolve a symlinked target, so a hostile "link to
+			 * a-symlink-to-/etc/passwd" gets a link to the
+			 * symlink and not to the file. */
+			char *tbase = NULL;
+			int tfd = open_parent(lname, name, &tbase, 0);
+			if (tfd < 0)
+				break;
+			(void)unlinkat(pfd, base, 0);
+			if (linkat(tfd, tbase, pfd, base, 0) < 0) {
 				warn_("link %s -> %s: %s", clean, lname,
 				      strerror(errno));
 				failures++;
 			}
+			close(tfd);
+			free(tbase);
 			break;
+		}
 		case T_FIFO:
-			if (mkfifo(clean, safe_mode(mode)) < 0) {
+			if (mkfifoat(pfd, base, safe_mode(mode)) < 0) {
 				warn_("mkfifo %s: %s", clean, strerror(errno));
 				failures++;
 			} else {
-				set_times(clean, (time_t)mtime);
+				set_times_at(pfd, base, (time_t)mtime);
 			}
 			break;
 		default:
@@ -1929,6 +2086,8 @@ static void do_read(int extract)
 			skip_data(size);
 			break;
 		}
+		close(pfd);
+		free(base);
 
  next:
 		free(clean);
