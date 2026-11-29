@@ -239,6 +239,44 @@ same_tv "tarx->GNU: whole -tv listing agrees under TZ=Pacific/Niue" \
 # ===================================================================== #
 # 2. GNU tar creates -> tarx reads                                      #
 # ===================================================================== #
+# What makes an archive that format, read out of the raw blocks.  The sparse
+# section learned this and section 2 never did: --sparse-version is only
+# honoured by --format=posix, so five sparse legs could have been testing one
+# encoding, and the fix there was to assert which encoding is in each archive
+# before believing anything about it.  The same question was never asked of
+# the format legs below, which is a required-construct list absent entirely:
+# a tar that ignored --format would have three legs reporting 36 passes about
+# one archive shape, and nothing here could say so.
+#
+# gnu and oldgnu share a magic and both carry 'L' members, so neither alone
+# identifies them, and the check that they are not the same bytes is what
+# separates the two legs.  They differ at byte 1636 of this fixture's
+# archive, measured: oldgnu fills the atime and ctime fields that gnu leaves
+# empty.
+cat >"$TMP/fmtkind.py" <<'FMTPY'
+import sys
+d = open(sys.argv[1], 'rb').read()
+tfs, magics, prefix = set(), set(), 0
+off = 0
+while off + 512 <= len(d) and d[off:off + 512] != b'\0' * 512:
+    h = d[off:off + 512]
+    tfs.add(chr(h[156]))
+    magics.add(bytes(h[257:265]))
+    if h[345] != 0:
+        prefix = 1
+    size = int((h[124:136].rstrip(b'\0 ') or b'0'), 8)
+    off += 512 + ((size + 511) // 512) * 512
+    if chr(h[156]) == 'S':          # an 'S' map's continuation blocks
+        ext = h[482]
+        while ext:
+            ext = d[off + 504]
+            off += 512
+print('%s L=%d x=%d prefix=%d'
+      % (b''.join(sorted(magics)).decode('latin-1').replace('\0', '0')
+         .replace(' ', '_'),
+         'L' in tfs, 'x' in tfs, prefix))
+FMTPY
+
 for fmt in gnu oldgnu posix; do
 	arc=$TMP/g_$fmt.tar
 	dst=$TMP/tx_$fmt
@@ -247,6 +285,15 @@ for fmt in gnu oldgnu posix; do
 		no "GNU tar could not write --format=$fmt (unexpected)"
 		continue
 	fi
+	case $fmt in
+	# Measured, and not what I expected: --format=posix puts the long
+	# name in a pax record and does not use the prefix split at all, so
+	# prefix=0 there and prefix=1 in the ustar leg below.
+	posix) want_kind='ustar000 L=0 x=1 prefix=0' ;;
+	*)     want_kind='ustar__0 L=1 x=0 prefix=0' ;;
+	esac
+	eq "the --format=$fmt archive really is $fmt (oracle sanity)" \
+		"$(python3 "$TMP/fmtkind.py" "$arc")" "$want_kind"
 	assert "GNU($fmt)->tarx: list succeeds" "$TARX" -tf "$arc"
 	eq "GNU($fmt)->tarx: list has $MEMBER_COUNT members" \
 		"$("$TARX" -tf "$arc" | wc -l)" "$MEMBER_COUNT"
@@ -260,6 +307,14 @@ for fmt in gnu oldgnu posix; do
 		"$(stat -c %Y "$dst/tree/a/f1")" "$(stat -c %Y "$TMP/tree/a/f1")"
 	same_tv "GNU($fmt)->tarx: whole -tv listing is byte-identical" "$arc"
 done
+# ... and that the two that share a magic are not the same archive twice.
+# Both sides are proven non-empty first: cmp over two missing files agrees.
+if [ -s "$TMP/g_gnu.tar" ] && [ -s "$TMP/g_oldgnu.tar" ] &&
+   ! cmp -s "$TMP/g_gnu.tar" "$TMP/g_oldgnu.tar"; then
+	ok "the gnu and oldgnu archives are not the same bytes (oracle sanity)"
+else
+	no "the gnu and oldgnu archives are not the same bytes (oracle sanity) ($(stat -c %s "$TMP/g_gnu.tar" 2>/dev/null) and $(stat -c %s "$TMP/g_oldgnu.tar" 2>/dev/null) bytes)"
+fi
 
 # Strict ustar cannot represent an unsplittable >100-byte name or a >100-byte
 # link target at all -- GNU tar refuses to dump both ("file name is too long
@@ -274,6 +329,8 @@ if [ "$gnu_us_rc" -eq 0 ] && [ -s "$TMP/g_ustar.tar" ]; then
 else
 	no "GNU tar writes a non-empty --format=ustar archive of the splittable tree (rc=$gnu_us_rc)"
 fi
+eq "the --format=ustar archive really is ustar (oracle sanity)" \
+	"$(python3 "$TMP/fmtkind.py" "$TMP/g_ustar.tar")" 'ustar000 L=0 x=0 prefix=1'
 mkdir -p "$TMP/tx_ustar"
 assert "GNU(ustar)->tarx: extract succeeds" "$TARX" -xf "$TMP/g_ustar.tar" -C "$TMP/tx_ustar"
 samedir "GNU(ustar)->tarx: diff -r byte-identical" "$TMP/ustree" "$TMP/tx_ustar/ustree"
@@ -3347,8 +3404,13 @@ tarx->tarx round trip extracts
 tarx -x --strip-components exits 0 at every depth
 the absolute-path canary /tmp/escape was never created
 the absolute-path canary /tmp/tarx-should-never-write-this was never created
+the --format=gnu archive really is gnu (oracle sanity)
+the --format=oldgnu archive really is oldgnu (oracle sanity)
+the --format=posix archive really is posix (oracle sanity)
+the --format=ustar archive really is ustar (oracle sanity)
 the escape detector finds a payload that IS there
 the fixture tree has all 40 members
+the gnu and oldgnu archives are not the same bytes (oracle sanity)
 the mtime fixture is outside the fixed field's range
 the sparse fixture's holes are where the builder put them
 the special-member fixture has a FIFO and the two directory bits
@@ -3405,7 +3467,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=293
+want=298
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # The syscall-level check needs strace, which is an instrument rather than an
 # oracle, so a machine without it loses that one check and says so.
