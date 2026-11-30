@@ -75,6 +75,18 @@ samedir() {
 		no "$n"
 	fi
 }
+# filefacts <path>  -- size, allocated blocks and digest, or NOTHING AT ALL
+# when the file is not there, which is what `same`'s empty-side guard needs.
+# Two `$(...)` with a space between them do not have that property: for a
+# file that does not exist both sides come out as a single space, and `same`
+# cannot tell that from a match.  Written that way here first, and the
+# double-mute run in section 9 is what named the eleven checks it affected.
+filefacts() {
+	[ -f "$1" ] || return 0
+	printf '%s %s\n' "$(stat -c '%s %b' "$1")" \
+		"$(md5sum <"$1" | cut -d' ' -f1)"
+}
+
 # same_tv <name> <archive> [TZ]  -- the WHOLE `-tv` listing, byte for byte
 # against GNU tar's.  Until this existed the harness compared member SETS and
 # one `awk` column, so every other column was unchecked, and two of them were
@@ -1440,8 +1452,8 @@ for sm in $SMAPS; do
 			"$GNUTAR" -xf "$ar" -C "$TMP/smg"
 		then
 			same "smap[$sm]: extracted size, allocation and bytes match GNU's" \
-				"$(stat -c '%s %b' "$TMP/smx/sp" 2>/dev/null) $(md5sum <"$TMP/smx/sp" 2>/dev/null)" \
-				"$(stat -c '%s %b' "$TMP/smg/sp" 2>/dev/null) $(md5sum <"$TMP/smg/sp" 2>/dev/null)"
+				"$(filefacts "$TMP/smx/sp")" \
+				"$(filefacts "$TMP/smg/sp")"
 		fi
 		rm -rf "$TMP/smx" "$TMP/smg"
 	fi

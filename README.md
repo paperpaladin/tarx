@@ -152,7 +152,7 @@ six it left out and why.
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 298 passed, 0 failed, in 52 seconds. The corpus is not
+`make && make test`: 298 passed, 0 failed, in 66 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -579,9 +579,21 @@ end already reports 0 against 298.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
-replaced by `exit 0` trips it rather than the exit status, naming 19 checks
+replaced by `exit 0` trips it rather than the exit status, naming 20 checks
 that pass in both the real run and the mute one because neither side of them
-does anything.
+does anything. All 20 are `assert`s on an exit status, which is what they
+are for and what their names say.
+
+It named 31 when the sparse-map section was added, and the eleven extra were
+a defect of mine in that section rather than a property of the subject. The
+comparison was written as `"$(stat ...) $(md5sum ...)"` on each side, and for
+a file that is not there both sides come out as a single space, which is not
+empty, so `same`'s empty-side guard had nothing to fire on. One helper that
+prints nothing at all when the file is missing fixes it, and the eleven names
+leave the list. That is the thirty-three-checks-comparing-two-absences
+defect this suite already carries a warning about, reintroduced in a new
+section by someone who had read the warning, which is worth recording: the
+gate found it in the same session, and nothing else would have.
 
 ### And with the 9 GiB cases skipped
 
@@ -596,7 +608,7 @@ that reaches the bottom of a self-test is red for other reasons.
 
 A check added inside the big block without bumping the 6 turns it red, and so
 does deleting the subtraction. It costs three seconds: writing out 9 GiB is
-what makes the full run take about half of its fifty.
+what makes the full run take about half of its sixty-six.
 
 ### And against a mute subject
 
@@ -636,10 +648,11 @@ reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
 red instead of making the loop go round fewer times. Both were watched, and
 re-watched at the current count rather than left at the one they were written
-against: deleting one `eq` reports 244 against 245, and removing `symdeep`
-from the table reports 14 archives and 242 checks against 245, since that
+against: deleting one `eq` reports 287 against 288, and removing `symdeep`
+from the table reports 14 archives and 285 checks against 288, since that
 case carries three of them, and both of the name lists in section 9 name it
-as well.
+as well. (288 rather than 292 because the run that prints that line is a
+`TARX_SELFTEST=1` one, which skips section 9's own four checks.)
 
 That count had an arithmetic bug for as long as it existed. It subtracts the
 checks the recursion guard skips, and it subtracted two where three were
@@ -1033,6 +1046,7 @@ size. GNU tar's own answer to that archive is 65536 bytes.
 ```
 $ make test
 cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter -D_FILE_OFFSET_BITS=64 -o tarx tarx.c
+ok   overread: ASan reports the planted read past a 6-byte member
 ok   tarx -c exits 0
 ok   tarx -c is silent on stderr
 ok   GNU tar -tvf accepts a tarx archive and names its members
@@ -1125,9 +1139,10 @@ ok   malformed[random]: exits cleanly (rc=2), no signal
 ok   malformed[random]: reaches GNU tar's verdict and lists what it lists
 ok   malformed[zero]: exits cleanly (rc=2), no signal
 ok   malformed[zero]: reaches GNU tar's verdict and lists what it lists
-ok   malformed[sp_trunc]: refused cleanly (rc=2), no signal
-ok   malformed[sp_overclaim]: refused cleanly (rc=2), no signal
-ok   malformed[sp_short]: refused cleanly (rc=2), no signal
+ok   malformed[sp_trunc]: tarx reaches GNU tar's verdict (rc=0), no signal
+ok   malformed[sp_trunc]: extracted tree matches GNU's
+ok   malformed[sp_overclaim]: tarx refuses the map GNU tar reads past the member with (rc=2)
+ok   malformed[sp_short]: tarx reaches GNU tar's verdict (rc=2), no signal
 ok   malformed[sp_overclaim]: no data written past the stored size
 ok   GNU tar also rejects sp_short (oracle sanity)
 ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
@@ -1140,7 +1155,7 @@ ok   the suite ran all 298 of the checks it has
 ```
 
 (Elided with `...` for length. The full run prints 298 `ok` lines and takes
-about 52 seconds, half of it the 9 GiB member and most of the rest the two
+about 66 seconds, half of it the 9 GiB member and most of the rest the three
 mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 292 tests, and `make
 test-asan` runs those 292
 under `-fsanitize=address,undefined`.)
