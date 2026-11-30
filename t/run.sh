@@ -35,6 +35,49 @@ trap 'chmod -R u+rwX "$TMP" 2>/dev/null; rm -rf "$TMP"' EXIT INT TERM
 rm -rf "$TMP"
 mkdir -p "$TMP"
 
+# Every tarx below runs through a wrapper that appends its stderr to one log
+# as well as passing it through, because section 10 asks a question no check
+# in here could otherwise ask: of the messages tarx can print, which does
+# this suite ever provoke?  The wrapper is the whole instrument -- the checks
+# read stderr where they care about it and discard it everywhere else, so the
+# answer is not recoverable from their own output.
+#
+# It passes the exit status and the bytes through unchanged.  stderr arrives
+# at the caller when tarx exits rather than as it is written, which no check
+# in here depends on; the one that reads stderr while tarx is still running
+# (the mid-extraction swap) reads it after closing the pipe it feeds.
+#
+# A tee through a pipe would be cheaper and is wrong: the caller's redirection
+# then names a file a tee is still flushing into, and this suite greps those
+# files the moment tarx exits.  So it goes through a per-invocation file, and
+# the cost is what has to be kept down -- the suite runs tarx about 6700
+# times, most of them over a corrupt archive that does print something, so a
+# copy that forks is a copy made thousands of times.  `read
+# -rd ''` and `printf` are builtins, and the file is left for the scratch
+# directory's own cleanup rather than unlinked: an invocation costs one fork
+# and no exec beyond tarx itself.  Measured over the whole suite: 66 seconds
+# before any of this existed, 120 with a `cat`-and-`rm` wrapper, 103 with this
+# one, and 85 once the two sweeps that account for 5000 of the 6700
+# invocations write the log themselves and skip the wrapper.
+TARX_REAL=$TARX
+DIAGLOG=$TMP/diag.log
+: >"$DIAGLOG"
+mkdir -p "$TMP/diagerr"
+cat >"$TMP/tarx-tee" <<EOF
+#!/bin/bash
+e=$TMP/diagerr/\$\$
+"$TARX_REAL" "\$@" 2>"\$e"
+rc=\$?
+if [ -s "\$e" ]; then
+	IFS= read -rd '' m <"\$e"
+	printf '%s' "\$m" >>"$DIAGLOG"
+	printf '%s' "\$m" >&2
+fi
+exit \$rc
+EOF
+chmod +x "$TMP/tarx-tee"
+[ -x "$TARX_REAL" ] && TARX=$TMP/tarx-tee
+
 pass=0
 fail=0
 ok()   { pass=$((pass+1)); printf 'ok   %s\n' "$1"; printf '%s\n' "$1" >>"$TMP/passed.list"; }
@@ -2226,8 +2269,13 @@ STRACE_RAN=0
 if command -v strace >/dev/null 2>&1; then
 	STRACE_RAN=1
 	rm -rf "$TMP/stx"; mkdir -p "$TMP/stx"
+	# The real binary, not the stderr-teeing wrapper: `strace -f` follows
+	# the wrapper's own `cat` and `rm`, which are path-based mutating calls
+	# made by the harness, and this check exists to say that tarx makes
+	# none.  Measured: through the wrapper it reports three such calls, all
+	# three on the diagnostic log.
 	strace -f -o "$TMP/strace.log" -e trace=%file \
-		"$TARX" -xf "$TMP/x.tar" -C "$TMP/stx" >/dev/null 2>&1
+		"$TARX_REAL" -xf "$TMP/x.tar" -C "$TMP/stx" >/dev/null 2>&1
 	if python3 - "$TMP/strace.log" >"$TMP/strace.out" 2>&1 <<'STPY'
 import re, sys
 log = open(sys.argv[1], errors='replace').read().splitlines()
@@ -2518,9 +2566,15 @@ refute "GNU tar also rejects sp_short (oracle sanity)" \
 # rejected by both, 60 are accepted by both, none diverges.  The two lower
 # bounds below are there because a corpus that is all-rejected or
 # all-accepted agrees with the oracle while exercising one branch.
-if python3 - "$TMP" "$TARX" "$GNUTAR" >"$TMP/mut.out" 2>&1 <<'PY'
+#
+# It calls the real binary and appends tarx's stderr to section 10's log
+# itself rather than going through the wrapper that normally does it: 2000 of
+# the suite's 6700 invocations of tarx are in this loop, and a fork each to
+# copy a message is nine seconds of the run.
+if python3 - "$TMP" "$TARX_REAL" "$GNUTAR" >"$TMP/mut.out" 2>&1 <<'PY'
 import os, random, shutil, subprocess, sys
 tmp, tarx, gnutar = sys.argv[1], sys.argv[2], sys.argv[3]
+diag = open(tmp + '/diag.log', 'ab')
 base = bytearray(open(tmp + '/x.tar', 'rb').read())
 random.seed(1)
 crashed, diverged, verdict = [], [], {}
@@ -2571,9 +2625,11 @@ refdiff, refsame, refshort = [], 0, 0
 def unpack(prog, arc, dest):
     shutil.rmtree(dest, ignore_errors=True)
     os.makedirs(dest)
-    rc = subprocess.run([prog, '-xf', '-', '-C', dest], input=arc,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL).returncode
+    r = subprocess.run([prog, '-xf', '-', '-C', dest], input=arc,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    if prog == tarx:
+        diag.write(r.stderr)
+    rc = r.returncode
     n = sum(len(ds) + len(fs) for _, ds, fs in os.walk(dest))
     return rc, n
 for i in range(1000):
@@ -2589,9 +2645,11 @@ for i in range(1000):
     k = klass(changed)
 
     def run(prog):
-        return subprocess.run([prog, '-tvf', '-'], input=b,
-                              stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL)
+        r = subprocess.run([prog, '-tvf', '-'], input=b,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if prog == tarx:
+            diag.write(r.stderr)
+        return r
     ra, rg = run(tarx), run(gnutar)
     a, g = ra.returncode, rg.returncode
     if a < 0 or a >= 128:
@@ -2874,9 +2932,10 @@ fi
 # It stops after five divergences rather than collecting them all, so the
 # section-9 child runs, where every mutant diverges by construction, cost
 # nothing instead of five seconds each.
-if python3 - "$TARX" "$GNUTAR" >"$TMP/exh.out" 2>&1 <<'PYEXH'
+if python3 - "$TARX_REAL" "$GNUTAR" "$DIAGLOG" >"$TMP/exh.out" 2>&1 <<'PYEXH'
 import subprocess, sys
-tarx, gnutar = sys.argv[1], sys.argv[2]
+tarx, gnutar, diaglog = sys.argv[1], sys.argv[2], sys.argv[3]
+diag = open(diaglog, 'ab')
 
 
 def hdr(name, typ, size):
@@ -2905,7 +2964,12 @@ assert len(base) == 6 * 512, len(base)
 
 def run(prog, arc):
     r = subprocess.run([prog, '-tvf', '-'], input=arc, stdout=subprocess.PIPE,
-                       stderr=subprocess.DEVNULL)
+                       stderr=subprocess.PIPE)
+    if prog == tarx:
+        # The real binary, for the same reason as the sweep above: the log
+        # section 10 reads is written here instead of by a wrapper forked
+        # 3072 times.
+        diag.write(r.stderr)
     return r.returncode, r.stdout
 
 
@@ -3266,6 +3330,9 @@ the escape detector finds a payload that IS there
 the fixture tree has all 40 members
 the mtime fixture is outside the fixed field's range
 the sparse fixture's holes are where the builder put them
+the messages this run provokes are exactly the ones listed
+the messages nothing here reaches are exactly the ones listed
+only '%s: %s' is indistinguishable in the output
 the special-member fixture has a FIFO and the two directory bits
 the stray detector finds a file beside the destination
 the sanitiser build asks UBSan to halt rather than carry on
@@ -3427,6 +3494,7 @@ the mtime fixture is outside the fixed field's range
 the sparse fixture's holes are where the builder put them
 the special-member fixture has a FIFO and the two directory bits
 the stray detector finds a file beside the destination
+only '%s: %s' is indistinguishable in the output
 the sanitiser build asks UBSan to halt rather than carry on
 UBSan reports and continues by default, and halts with -fno-sanitize-recover
 MUTEXOK
@@ -3471,6 +3539,216 @@ MUTEXOK
 	fi
 fi
 
+# ===================================================================== #
+# 10. the messages tarx can print, against the ones this run provokes    #
+# ===================================================================== #
+# Every check above chooses its own input and then reads what tarx said
+# about it.  Nothing asked the question from the other end: tarx.c holds 85
+# diagnostic call sites, and a refusal that no input in this suite reaches is
+# an unverified claim, not a tested one.  The first run of this section
+# answered it: of 60 distinct messages, 21 are provoked by some check above,
+# one cannot be told apart in the output, and 38 had never been printed by
+# any check here.  Among those were three that any invocation could
+# have reached (the three usage errors), one that turned out to be
+# unreachable at every input, and one where tarx is stricter than GNU tar in
+# a direction nothing was watching.
+#
+# The catalogue comes out of tarx.c rather than from a list someone keeps up
+# to date: the format string of every die() and warn_(), every literal
+# reason handed to refuse(), and the reasons path_unsafe() and
+# link_escapes() return, which arrive at refuse() as a variable.  A
+# conversion specification becomes `.*`, so "mkdir %s: %s" matches the line
+# it would print and nothing else.
+#
+# It constrains the source in both directions, which is the point.  A
+# message this run does not provoke has to be written down below as one, so
+# adding a refusal nothing reaches turns the suite red; and the reached list
+# is matched exactly too, so DELETING a message rather than reaching it
+# turns it red as well.  Without the second half the cheapest way to green
+# is to delete the uncovered path.
+#
+# One format cannot be measured from the output at all.  Ten of the 85 sites
+# print "%s: %s" -- a path and strerror() -- which matches any line tarx
+# writes with a colon in it, including a REFUSING line, so it is listed on
+# its own and no claim is made about which of the ten ran.
+python3 - "$ROOT/tarx.c" "$DIAGLOG" "$TMP/diag" <<'DIAGPY'
+import re, sys
+
+src = open(sys.argv[1]).read()
+# Blank the comments, keeping the line count, so a message quoted in a
+# comment is not catalogued.
+src = re.sub(r'/\*.*?\*/', lambda m: re.sub(r'[^\n]', ' ', m.group(0)), src,
+             flags=re.S)
+
+LIT = re.compile(r'"(?:[^"\\]|\\.)*"')
+ESC = {'n': '\n', 't': '\t', '\\': '\\', '"': '"', "'": "'", '0': '\0'}
+
+
+def unlit(text):
+    """The bytes of the adjacent C string literals in text."""
+    out = []
+    for m in LIT.finditer(text):
+        body, i = m.group(0)[1:-1], 0
+        while i < len(body):
+            if body[i] == '\\':
+                out.append(ESC[body[i + 1]])
+                i += 2
+            else:
+                out.append(body[i])
+                i += 1
+    return ''.join(out)
+
+
+def args_of(s, lparen):
+    """The text between a call's parentheses, skipping literals."""
+    depth, i = 0, lparen
+    while i < len(s):
+        if s[i] == '(':
+            depth += 1
+        elif s[i] == ')':
+            depth -= 1
+            if depth == 0:
+                return s[lparen + 1:i]
+        elif s[i] == '"':
+            i = LIT.match(s, i).end() - 1
+        i += 1
+    sys.exit('unbalanced call at offset %d' % lparen)
+
+
+cat, sites = {}, 0
+for m in re.finditer(r'\b(die|warn_|refuse)\s*\(', src):
+    args = args_of(src, m.end() - 1)
+    if m.group(1) == 'refuse':
+        # Every literal in the call: two sites pick between two reasons with
+        # a ternary and both are messages tarx can print.  The definition
+        # itself holds no literal argument and so contributes nothing.
+        for lm in LIT.finditer(args):
+            cat.setdefault(unlit(lm.group(0)), 'refuse')
+            sites += 1
+    else:
+        # The format is the first argument, possibly several adjacent
+        # literals.  The definitions take a `const char *fmt` and match
+        # nothing here.
+        head = re.match(r'\s*((?:' + LIT.pattern + r'\s*)+)', args)
+        if head:
+            cat.setdefault(unlit(head.group(1)), m.group(1))
+            sites += 1
+for m in re.finditer(r'\breturn\s+((?:' + LIT.pattern + r'\s*)+);', src):
+    cat.setdefault(unlit(m.group(1)), 'reason')
+    sites += 1
+
+log = open(sys.argv[2], errors='replace').read().splitlines()
+SPEC = re.compile(r'%[-+ #0-9.*lhzjqL]*[a-zA-Z%]')
+out = {'reached': [], 'unreached': [], 'generic': []}
+for text, kind in cat.items():
+    body = '.*'.join(re.escape(p) for p in SPEC.split(text))
+    if kind in ('refuse', 'reason'):
+        rx = re.compile(r'^tarx: REFUSING unsafe member .*: ' + body + '$')
+    else:
+        rx = re.compile(r'^tarx: ' + body + '$')
+    if SPEC.sub('', text).strip(' :;') == '':
+        # A format that is nothing but conversions and separators matches
+        # any line tarx prints, so nothing can be read off the log for it.
+        where = 'generic'
+    elif any(rx.match(l) for l in log):
+        where = 'reached'
+    else:
+        where = 'unreached'
+    out[where].append(text.replace('\n', '\\n'))
+for where, lines in out.items():
+    with open(sys.argv[3] + '.' + where, 'w') as f:
+        f.write(''.join(l + '\n' for l in sorted(lines)))
+print('%d sites, %d distinct messages, %d reached by this run'
+      % (sites, len(cat), len(out['reached'])))
+DIAGPY
+LC_ALL=C sort >"$TMP/diag.want-reached" <<'DIAGREACHED'
+absolute link target
+absolute path
+archive ended in a partial block, stopping
+archive ended without the two zero blocks
+bad size field
+bad sparse map entry
+blanks in header where a numeric value was expected
+contains a ".." component
+data after a zero block, stopping
+directory was replaced by a symlink during extraction
+empty archive -- not a tar archive
+header checksum mismatch -- not a tar archive, or corrupt
+link target escapes destination
+malformed pax extended header record
+malformed pax mtime record: %s
+parent component is a symlink
+pax %.*s record out of range: %s
+%s: invalid sparse archive member
+%s: sparse map claims more data than the member stores
+truncated header (%zu bytes)
+unlink %s: %s
+DIAGREACHED
+# Each line here is a claim that no input in this suite reaches that
+# message, and most of them say what would be needed.  The syscall failures
+# (mkdir, symlink, link, mkfifo, chmod, ftruncate, dup, chdir, read, write,
+# seek, opening the destination) want a hostile or full filesystem rather
+# than an archive, and `out of memory` wants a failing malloc; those are not
+# dead code, they are code this harness has no instrument for.  The rest are
+# archive shapes nothing builds yet, and each is worth a check.
+LC_ALL=C sort >"$TMP/diag.want-unreached" <<'DIAGUNREACHED'
+bad GNU sparse 1.0 map
+bad GNU.sparse.map record
+bad pax size= record
+bad sparse realsize field
+cannot open the destination directory: %s
+chdir %s: %s
+chmod %s: %s
+create: no input paths
+dup: %s
+empty link target
+empty name
+existing path is a symlink
+ftruncate %s: %s
+GNU.sparse.numbytes without an offset
+header payload of %llu bytes does not fit in memory
+link %s -> %s: %s
+mkdir %s: %s
+mkfifo %s: %s
+out of memory
+parent component is not a directory
+pick exactly one of -c, -t, -x
+read: %s
+%s: file shrank while reading, padding
+%s: hard link target %s has fewer than %ld components
+%s: link target grew while reading, skipped
+sparse extent at %llu overflows
+sparse map of more than %u extents
+%s: seek to %llu: %s
+--strip-components wants a number, not '%s'
+%s: typeflag '%c' not extracted
+%s: unsupported file type, skipped
+symlink %s: %s
+truncated GNU sparse 1.0 map
+unexpected end of archive
+unexpected end of archive in a sparse map
+unexpected end of archive in header payload
+unexpected end of archive in %s
+write: %s
+DIAGUNREACHED
+LC_ALL=C sort >"$TMP/diag.want-generic" <<'DIAGGENERIC'
+%s: %s
+DIAGGENERIC
+for dw in reached unreached generic; do
+	extra=$(LC_ALL=C comm -13 "$TMP/diag.want-$dw" "$TMP/diag.$dw" | tr '\n' ';')
+	gone=$(LC_ALL=C comm -23 "$TMP/diag.want-$dw" "$TMP/diag.$dw" | tr '\n' ';')
+	case $dw in
+	reached)   n="the messages this run provokes are exactly the ones listed";;
+	unreached) n="the messages nothing here reaches are exactly the ones listed";;
+	generic)   n="only '%s: %s' is indistinguishable in the output";;
+	esac
+	if [ -z "$extra" ] && [ -z "$gone" ]; then
+		ok "$n"
+	else
+		no "$n (now $dw: $extra; no longer: $gone)"
+	fi
+done
+
 # The count, against a literal written here.  An assertion that stops running
 # is not a failure, it is an absence: derx broke its own t/run.sh twenty ways
 # and ten of them left it reporting the full green count.  Keep this in step
@@ -3479,7 +3757,7 @@ fi
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=298
+want=301
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # The syscall-level check needs strace, which is an instrument rather than an
 # oracle, so a machine without it loses that one check and says so.

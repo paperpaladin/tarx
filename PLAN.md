@@ -372,6 +372,24 @@ Ranked, strongest first.
       to really hold escapes, since two listings agreeing that nothing
       needed quoting would satisfy the other four. Reverting the quoting
       turns four of the five red.
+- [x] read every diagnostic out of `tarx.c` and compare the catalogue
+      against the messages a run actually provokes
+      why: 298 checks each pick an input and read the answer, and nothing
+      asks the question from the other end. A refusal no input reaches is an
+      unverified claim sitting in the source looking like a tested one.
+      done: 85 call sites, 60 distinct messages, 21 provoked by a check
+      here, one indistinguishable in the output (ten sites print "%s: %s",
+      which matches any line with a colon in it), and 38 unreached. The
+      catalogue is extracted on every run, so it constrains the source both
+      ways: a message nothing reaches has to be written down as such, and
+      the reached list is matched exactly too, which is what stops deleting
+      an uncovered refusal being the cheapest way to green. Watched red
+      three times, one per direction. What the 38 split into is the useful
+      part: the syscall failures want a hostile filesystem rather than an
+      archive and this harness has no instrument for them, but three are
+      usage errors any invocation could have reached, and the rest are
+      archive shapes nothing builds.
+
 - [ ] `-p`/`--preserve-permissions` and umask-aware extraction, so the two
       permission policies are selectable and both match GNU exactly
       why: tarx currently sits between GNU's two modes (no umask like `-xp`,

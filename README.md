@@ -146,13 +146,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 292 checks and prints which
+space from `stat -f` now, and the same clone runs 295 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 298 passed, 0 failed, in 66 seconds. The corpus is not
+`make && make test`: 301 passed, 0 failed, in 85 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -575,7 +575,7 @@ them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
 replaced was "the child reported at least 50 failures" against a measured
 162, which is a count where the question is which checks went red. A fifth
 edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
-end already reports 0 against 298.
+end already reports 0 against 301.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -608,13 +608,13 @@ that reaches the bottom of a self-test is red for other reasons.
 
 A check added inside the big block without bumping the 6 turns it red, and so
 does deleting the subtraction. It costs three seconds: writing out 9 GiB is
-what makes the full run take about half of its sixty-six.
+what makes the full run take a third of its eighty-five.
 
 ### And against a mute subject
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 93 of the 298 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 94 of the 301 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -690,6 +690,45 @@ and do not need to: they compare their stdout against the literal
 `9663676416`, so a pipeline that produced nothing cannot pass. The remaining
 pipelines end in `grep -q`, where the producer failing means the pattern is
 not found.
+
+### Which of tarx's refusals this suite provokes
+
+Every check above picks an input and then reads what tarx said about it. The
+question from the other end went unasked: of the messages tarx can print,
+which does this suite ever reach? `tarx.c` holds 85 diagnostic call sites and
+60 distinct messages. The first run of the new section answered it with 21
+provoked by some check here, one that cannot be told apart in the output, and
+38 that no check had ever printed.
+
+The catalogue is read out of `tarx.c` on every run rather than kept in a list
+beside it: the format string of every `die()` and `warn_()`, every literal
+reason handed to `refuse()`, and the reasons `path_unsafe()` and
+`link_escapes()` return, which arrive at `refuse()` as a variable. A
+conversion specification becomes `.*`, so `mkdir %s: %s` matches the line it
+would print and nothing else. What a run provoked comes from a wrapper on
+`$TARX` that appends every invocation's stderr to one log as well as passing
+it through, because the checks read stderr where they care about it and
+discard it everywhere else. That wrapper is what the measurement costs:
+the suite runs tarx about 6700 times and a fork each to copy a message is
+real money, so it uses shell builtins and no temporary-file cleanup, and the
+two sweeps that account for 5000 of those invocations append to the log
+themselves. 66 seconds before any of it, 120 with a `cat`-and-`rm` wrapper,
+85 now.
+
+It constrains the source in both directions. A message no input here reaches
+has to be written down as one, so adding a refusal nothing provokes turns the
+suite red; the reached list is matched exactly too, so deleting a message
+instead of reaching it turns it red as well. Without the second half the
+cheapest way to green is to delete the uncovered path. Watched red three
+ways: deleting `warn_("data after a zero block, stopping")` leaves the other
+290 checks green and this one red, a reason returned behind a condition no
+input can satisfy is named as newly unreached, and rewriting `mkdir %s: %s`
+as `%s; %s` is reported as a second format that cannot be told apart.
+
+That last class is where the instrument stops. Ten of the 85 sites print
+`%s: %s`, a path and `strerror()`, which matches any line tarx writes with a
+colon in it, so it is listed on its own and nothing is claimed about which of
+the ten ran.
 
 ## Security
 
@@ -980,7 +1019,7 @@ bytes exhaustively, and found nothing. That is a result and it is also why it
 is not in the suite: a negative sweep costs seven seconds every run for ever.
 
 `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 292 of the 298 under
+`TARX_SKIP_BIG=1`, so it runs 295 of the 301 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -1149,15 +1188,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 298 of the checks it has
+ok   the suite ran all 301 of the checks it has
 
-298 passed, 0 failed
+301 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 298 `ok` lines and takes
-about 66 seconds, half of it the 9 GiB member and most of the rest the three
-mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 292 tests, and `make
-test-asan` runs those 292
+(Elided with `...` for length. The full run prints 301 `ok` lines and takes
+about 85 seconds, a third of it the 9 GiB member and most of the rest the
+three mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 295 tests, and `make
+test-asan` runs those 295
 under `-fsanitize=address,undefined`.)
 
 ## Status
