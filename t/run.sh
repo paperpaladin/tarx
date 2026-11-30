@@ -3204,6 +3204,29 @@ assert "the sanitiser build asks UBSan to halt rather than carry on" \
 rm -f "$TMP/ubprobe.c" "$TMP/ubprobe-recover" "$TMP/ubprobe-halt"
 
 # ===================================================================== #
+# 8f. the three usage errors                                             #
+# ===================================================================== #
+# Section 10 found these: three messages any invocation could have reached,
+# and nothing here ever did, because every other check in this file hands
+# tarx a well-formed command line.  GNU tar refuses all three as well, exit
+# 2 with a diagnostic, so its status is read beside tarx's rather than tarx
+# being the only authority on what counts as a usage error.
+for u in "-c:create: no input paths" \
+	 "-c -t:pick exactly one of -c, -t, -x" \
+	 "-x --strip-components=abc:--strip-components wants a number, not 'abc'"
+do
+	uargs=${u%%:*}; uwant=${u#*:}
+	uerr=$("$TARX" $uargs </dev/null 2>&1 >/dev/null); urc=$?
+	"$GNUTAR" $uargs </dev/null >/dev/null 2>&1; ugrc=$?
+	if [ "$urc" -eq 2 ] && [ "$ugrc" -ne 0 ] &&
+	   [ "$uerr" = "tarx: $uwant" ]; then
+		ok "usage[$uargs]: refused, exit 2, and GNU tar refuses it too"
+	else
+		no "usage[$uargs]: refused, exit 2, and GNU tar refuses it too (rc=$urc, tar rc=$ugrc, said '$uerr')"
+	fi
+done
+
+# ===================================================================== #
 # 9. the harness tested the way the code is                              #
 # ===================================================================== #
 # Can this suite tell "GNU tar agreed" from "GNU tar said nothing"?  It could
@@ -3662,6 +3685,9 @@ print('%d sites, %d distinct messages, %d reached by this run'
       % (sites, len(cat), len(out['reached'])))
 DIAGPY
 LC_ALL=C sort >"$TMP/diag.want-reached" <<'DIAGREACHED'
+%s: invalid sparse archive member
+%s: sparse map claims more data than the member stores
+--strip-components wants a number, not '%s'
 absolute link target
 absolute path
 archive ended in a partial block, stopping
@@ -3670,6 +3696,7 @@ bad size field
 bad sparse map entry
 blanks in header where a numeric value was expected
 contains a ".." component
+create: no input paths
 data after a zero block, stopping
 directory was replaced by a symlink during extraction
 empty archive -- not a tar archive
@@ -3679,8 +3706,7 @@ malformed pax extended header record
 malformed pax mtime record: %s
 parent component is a symlink
 pax %.*s record out of range: %s
-%s: invalid sparse archive member
-%s: sparse map claims more data than the member stores
+pick exactly one of -c, -t, -x
 truncated header (%zu bytes)
 unlink %s: %s
 DIAGREACHED
@@ -3692,6 +3718,13 @@ DIAGREACHED
 # dead code, they are code this harness has no instrument for.  The rest are
 # archive shapes nothing builds yet, and each is worth a check.
 LC_ALL=C sort >"$TMP/diag.want-unreached" <<'DIAGUNREACHED'
+%s: file shrank while reading, padding
+%s: hard link target %s has fewer than %ld components
+%s: link target grew while reading, skipped
+%s: seek to %llu: %s
+%s: typeflag '%c' not extracted
+%s: unsupported file type, skipped
+GNU.sparse.numbytes without an offset
 bad GNU sparse 1.0 map
 bad GNU.sparse.map record
 bad pax size= record
@@ -3699,36 +3732,26 @@ bad sparse realsize field
 cannot open the destination directory: %s
 chdir %s: %s
 chmod %s: %s
-create: no input paths
 dup: %s
 empty link target
 empty name
 existing path is a symlink
 ftruncate %s: %s
-GNU.sparse.numbytes without an offset
 header payload of %llu bytes does not fit in memory
 link %s -> %s: %s
 mkdir %s: %s
 mkfifo %s: %s
 out of memory
 parent component is not a directory
-pick exactly one of -c, -t, -x
 read: %s
-%s: file shrank while reading, padding
-%s: hard link target %s has fewer than %ld components
-%s: link target grew while reading, skipped
 sparse extent at %llu overflows
 sparse map of more than %u extents
-%s: seek to %llu: %s
---strip-components wants a number, not '%s'
-%s: typeflag '%c' not extracted
-%s: unsupported file type, skipped
 symlink %s: %s
 truncated GNU sparse 1.0 map
 unexpected end of archive
+unexpected end of archive in %s
 unexpected end of archive in a sparse map
 unexpected end of archive in header payload
-unexpected end of archive in %s
 write: %s
 DIAGUNREACHED
 LC_ALL=C sort >"$TMP/diag.want-generic" <<'DIAGGENERIC'
@@ -3757,7 +3780,7 @@ done
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=301
+want=304
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # The syscall-level check needs strace, which is an instrument rather than an
 # oracle, so a machine without it loses that one check and says so.
