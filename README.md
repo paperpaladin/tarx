@@ -146,13 +146,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 298 checks and prints which
+space from `stat -f` now, and the same clone runs 300 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 304 passed, 0 failed, in 85 seconds. The corpus is not
+`make && make test`: 306 passed, 0 failed, in 85 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -559,7 +559,7 @@ oracle and does go red. Adding a name to that list is a claim that the check
 does not read the oracle, so it is worth reading the check first.
 
 The set equality is also what makes the stub run prove it was a run. A stub
-run that died on line one passes none of the 81 and is named for it, rather
+run that died on line one passes none of the 85 and is named for it, rather
 than clearing a floor on how many failures it reported.
 
 The rest of the child's verdict is a gate, not a check. It exits 3 on the
@@ -570,12 +570,12 @@ full pass before the gate existed: `no()` not incrementing `fail`, the final
 `[ "$fail" -eq 0 ]` replaced by `true`, `eq()` always taking the true branch,
 and `same()` degraded back to `eq()`. All four leave the child green as well.
 The first two make the child exit 0, which the gate reads directly. The other
-two put names into the child's pass list that are not among the 75, 22 of
-them for `eq()` and 21 for `same()`, and the gate prints them. The floor this
+two put names into the child's pass list that are not on that list, 22 of
+them for `eq()` and 21 for `same()` when it held 75, and the gate prints them. The floor this
 replaced was "the child reported at least 50 failures" against a measured
 162, which is a count where the question is which checks went red. A fifth
 edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
-end already reports 0 against 304.
+end already reports 0 against 306.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -614,7 +614,7 @@ what makes the full run take a third of its eighty-five.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 94 of the 304 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 95 of the 306 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -706,6 +706,20 @@ none: `tarx -c` with no paths, `-c -t` together, and a
 beside tarx's so that tarx is not the only authority on what a usage error
 is, and deleting the first of them makes tarx write an empty archive where
 GNU tar refuses. 24 of the 60 are reached as this is written.
+
+A second one is worth more than the three usage errors. `existing path is a
+symlink` is the refusal for a DIRECTORY member whose own name is already a
+symlink in the destination, and nothing here had provoked it: the three
+pre-existing-symlink checks all put the symlink at a parent or an
+intermediate component, where `open_parent` refuses it one message earlier.
+Pointing an input at it and then asking GNU tar the same question gave the
+opposite of the other three. GNU tar 1.35 does not follow this one. It
+unlinks the symlink, makes a real directory with the archive's mode, and
+writes the member's children inside the destination, exit 0, nothing outside,
+the link's target untouched, measured for a symlink to a directory, to a file
+and to nothing at all. So tarx refuses an archive its oracle extracts safely,
+which is a false reject and not strictness in the safe direction. 25 of 60
+reached, and the fix is the next item in the plan.
 
 The catalogue is read out of `tarx.c` on every run rather than kept in a list
 beside it: the format string of every `die()` and `warn_()`, every literal
@@ -1026,7 +1040,7 @@ bytes exhaustively, and found nothing. That is a result and it is also why it
 is not in the suite: a negative sweep costs seven seconds every run for ever.
 
 `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 298 of the 304 under
+`TARX_SKIP_BIG=1`, so it runs 300 of the 306 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -1195,15 +1209,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 304 of the checks it has
+ok   the suite ran all 306 of the checks it has
 
-304 passed, 0 failed
+306 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 304 `ok` lines and takes
+(Elided with `...` for length. The full run prints 306 `ok` lines and takes
 about 85 seconds, a third of it the 9 GiB member and most of the rest the
-three mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 298 tests, and `make
-test-asan` runs those 298
+three mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 300 tests, and `make
+test-asan` runs those 300
 under `-fsanitize=address,undefined`.)
 
 ## Status

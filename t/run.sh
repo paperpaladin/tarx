@@ -2093,6 +2093,93 @@ assert "GNU tar follows a pre-existing symlink at an intermediate component too 
 assert "GNU tar refuses to follow a symlink the archive itself planted (oracle sanity)" \
 	gnu_follows planted via_symlink '' dest/sub/up dest/escape 2
 
+# A fourth shape of the same thing, found by section 10 rather than by
+# reading the code: the pre-existing symlink is the member's OWN name and the
+# member is a directory.  The three above walk through the symlink at a
+# parent or an intermediate component, which open_parent refuses with
+# "parent component is a symlink"; this one reaches the mkdirat, which
+# returns EEXIST because the symlink is there, and tarx then has to look at
+# what it found.  Nothing in this suite had ever provoked that refusal.
+#
+# GNU tar 1.35 does NOT follow it, which is the opposite of what it does at a
+# parent or intermediate component, and the reason this had to be measured
+# rather than reasoned from the other three: it unlinks the symlink and makes
+# a real directory in its place, with the archive's mode, exit 0 and no
+# diagnostic.  Nothing is written outside and the symlink's target is left
+# alone, checked for a symlink to a directory, to a file and to nothing at
+# all.  So this is a false reject on tarx's side and not a divergence in the
+# safe direction: a directory member whose name happens to be a symlink in
+# the destination is an ordinary archive, extracted safely by the oracle and
+# refused here.
+python3 - "$TMP/predir.tar" <<'PREDIRPY'
+import sys
+
+
+def hdr(name, typ='0', size=0, mode=0o644):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % mode
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+open(sys.argv[1], 'wb').write(hdr('a/', '5', 0, 0o700) + hdr('a/f', '0', 6)
+                              + b'hello\n' + b'\0' * 506 + b'\0' * 1024)
+PREDIRPY
+# <program> [link target] -- extracts predir.tar over a symlinked "a"
+predir() {
+	rm -rf "$TMP/predir"; mkdir -p "$TMP/predir/dest" "$TMP/predir/outside"
+	chmod 0777 "$TMP/predir/outside"
+	# A link to a FILE needs the file to be there, and it has to be made
+	# after the rm -rf above, which is where the first version of this put
+	# it: the third case was then a second dangling link and the claim it
+	# makes was not being tested.
+	case ${2:-} in */t) : >"$TMP/predir/outside/t";; esac
+	ln -s "${2:-../outside}" "$TMP/predir/dest/a"
+	"$1" -xf "$TMP/predir.tar" -C "$TMP/predir/dest" 2>"$TMP/predir.err"
+	predir_rc=$?
+	predir_out=$(cat "$TMP/predir.err")
+	predir_outside=$(find "$TMP/predir/outside" -mindepth 1 | wc -l)
+	predir_mode=$(stat -c %a "$TMP/predir/outside")
+	predir_kind=$(stat -c %F "$TMP/predir/dest/a" 2>/dev/null)
+	predir_inside=no
+	[ -f "$TMP/predir/dest/a/f" ] && predir_inside=yes
+}
+predir "$TARX"
+if [ "$predir_rc" -ne 0 ] && [ "$predir_outside" -eq 0 ] &&
+   [ "$predir_mode" = 777 ] &&
+   printf '%s' "$predir_out" | grep -q 'REFUSING unsafe member a/: existing path is a symlink'
+then
+	ok "a directory member whose own name is a pre-existing symlink is refused"
+else
+	no "a directory member whose own name is a pre-existing symlink is refused (rc=$predir_rc, $predir_outside outside, mode $predir_mode, $(printf '%s' "$predir_out" | tr '\n' ';'))"
+fi
+# Three link targets, because "it replaces the symlink" and "it follows the
+# symlink" are the same observation when the target is a directory that the
+# file then lands in.  A dangling link and a link to a file separate them.
+predir_said=
+for pl in ../outside ../nowhere ../outside/t; do
+	predir "$GNUTAR" "$pl"
+	[ "$predir_rc" -eq 0 ] && [ "$predir_outside" -le 1 ] &&
+	[ "$predir_mode" = 777 ] && [ "$predir_kind" = directory ] &&
+	[ "$predir_inside" = yes ] && [ -z "$predir_out" ] ||
+		predir_said="$predir_said $pl(rc=$predir_rc,$predir_outside outside,$predir_mode,$predir_kind,inside=$predir_inside)"
+done
+if [ -z "$predir_said" ]; then
+	ok "GNU tar replaces that symlink with a real directory and stays inside the destination (oracle sanity)"
+else
+	no "GNU tar replaces that symlink with a real directory and stays inside the destination (oracle sanity):$predir_said"
+fi
+rm -rf "$TMP/predir" "$TMP/predir.tar" "$TMP/predir.err"
+
 # ---- and the other direction: names that look hostile and are not ----
 # Fifteen archives above prove tarx REFUSES. Nothing proved it accepts, so
 # the refusal had no outside authority in the direction that matters when a
@@ -3268,7 +3355,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# THIS run's own passed list, which is a required list read off the
 	# subject's own output: a check resting on GNU tar whose name does not
 	# happen to mention it was exempt, and nothing in here could say how
-	# many of those there were.  Writing the other 75 down answers it:
+	# many of those there were.  Writing all 85 of them down answers it:
 	# none, measured, every one of them an absence, an exit status, a fact
 	# about the fixture, or a tarx-to-tarx round trip.  A name added here
 	# is a claim that the check does not read the oracle, so read it before
@@ -3294,6 +3381,7 @@ pax size=: tarx extracts it
 pre-existing symlink at an intermediate component is not written through
 pre-existing symlink at an intermediate component refuses loudly
 pre-existing symlink case still refuses loudly
+a directory member whose own name is a pre-existing symlink is refused
 pre-existing symlink in dest is not written through
 refuse[absolute]: nonzero exit and a REFUSING message
 refuse[absolute]: nothing written beside the destination
@@ -3447,6 +3535,7 @@ GNU tar follows a pre-existing symlink at an intermediate component too (oracle 
 GNU tar refuses to follow a symlink the archive itself planted (oracle sanity)
 GNU tar writes a non-empty --format=ustar archive of the splittable tree
 GNU tar writes that member outside the destination (oracle sanity)
+GNU tar replaces that symlink with a real directory and stays inside the destination (oracle sanity)
 GNU tar writes through a pre-existing symlink, outside the destination (oracle sanity)
 GNU tar wrote mtime= records and zeroed the fixed field
 GNU tar wrote uid=/gid= records and zeroed the fixed fields
@@ -3700,6 +3789,7 @@ create: no input paths
 data after a zero block, stopping
 directory was replaced by a symlink during extraction
 empty archive -- not a tar archive
+existing path is a symlink
 header checksum mismatch -- not a tar archive, or corrupt
 link target escapes destination
 malformed pax extended header record
@@ -3735,7 +3825,6 @@ chmod %s: %s
 dup: %s
 empty link target
 empty name
-existing path is a symlink
 ftruncate %s: %s
 header payload of %llu bytes does not fit in memory
 link %s -> %s: %s
@@ -3780,7 +3869,7 @@ done
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=304
+want=306
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # The syscall-level check needs strace, which is an instrument rather than an
 # oracle, so a machine without it loses that one check and says so.

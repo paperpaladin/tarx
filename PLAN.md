@@ -390,6 +390,20 @@ Ranked, strongest first.
       usage errors any invocation could have reached, and the rest are
       archive shapes nothing builds.
 
+- [ ] replace the refusal for a directory member whose own name is a
+      pre-existing symlink with what GNU tar does, which is to unlink the
+      symlink and make the directory
+      why: found by the diagnostic catalogue above, which is what pointed an
+      input at the one refusal nothing reached. GNU tar 1.35 does not follow
+      that symlink: it unlinks it, makes a real directory with the archive's
+      mode and writes the children inside the destination, exit 0 and nothing
+      outside, measured for a link to a directory, to a file and to nothing.
+      So this is a false reject, not strictness: an ordinary archive
+      extracted over a tree that holds a symlink of that name is refused
+      here and extracted safely by the oracle. The parent and intermediate
+      cases stay refused, where GNU tar really does follow the link and
+      write outside.
+
 - [ ] `-p`/`--preserve-permissions` and umask-aware extraction, so the two
       permission policies are selectable and both match GNU exactly
       why: tarx currently sits between GNU's two modes (no umask like `-xp`,
