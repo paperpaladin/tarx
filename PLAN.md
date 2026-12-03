@@ -390,7 +390,7 @@ Ranked, strongest first.
       usage errors any invocation could have reached, and the rest are
       archive shapes nothing builds.
 
-- [ ] replace the refusal for a directory member whose own name is a
+- [x] replace the refusal for a directory member whose own name is a
       pre-existing symlink with what GNU tar does, which is to unlink the
       symlink and make the directory
       why: found by the diagnostic catalogue above, which is what pointed an
@@ -403,6 +403,18 @@ Ranked, strongest first.
       here and extracted safely by the oracle. The parent and intermediate
       cases stay refused, where GNU tar really does follow the link and
       write outside.
+      done: `mkdirat` is retried once after an `unlinkat` of the link,
+      both relative to the parent fd, and the refusal is deleted because
+      nothing can reach it any more. The check is now a comparison with
+      GNU tar over all three link targets rather than an assertion about
+      tarx alone, with the oracle's own answer held against a literal
+      beside it, since two programs agreeing about a destination where
+      nothing happened would satisfy the comparison on its own. Putting
+      the refusal back turns both red. A symlink that reappears in the
+      window between the unlink and the mkdir loses rather than wins: the
+      second `mkdirat` fails with EEXIST and the deferred metadata pass
+      opens the component with O_NOFOLLOW and refuses it, which is the
+      mid-extraction swap check above.
 
 - [ ] `-p`/`--preserve-permissions` and umask-aware extraction, so the two
       permission policies are selectable and both match GNU exactly

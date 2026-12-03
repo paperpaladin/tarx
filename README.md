@@ -718,8 +718,9 @@ unlinks the symlink, makes a real directory with the archive's mode, and
 writes the member's children inside the destination, exit 0, nothing outside,
 the link's target untouched, measured for a symlink to a directory, to a file
 and to nothing at all. So tarx refuses an archive its oracle extracts safely,
-which is a false reject and not strictness in the safe direction. 25 of 60
-reached, and the fix is the next item in the plan.
+which is a false reject and not strictness in the safe direction. tarx
+unlinks and replaces it now, as GNU tar does, which deleted that refusal from
+the source: 84 call sites and 59 distinct messages, 24 of them reached.
 
 The catalogue is read out of `tarx.c` on every run rather than kept in a list
 beside it: the format string of every `die()` and `warn_()`, every literal
@@ -807,8 +808,25 @@ repositories, which is why the archive-planted case is now checked here as
 well: the distinction is the whole of it, and it is the kind of thing a
 reader would assume either way round.
 
-tarx refuses all three. Three checks hold GNU tar's answer, so if it gains
-the protection they go red and this paragraph is what needs correcting;
+There is a fourth case and it goes the other way, which is why it had to be
+measured rather than inferred from these three. When a symlink in the
+destination is the name of a DIRECTORY member, GNU tar does not follow it: it
+unlinks the link, makes a real directory with the archive's mode, and writes
+the member's children inside the destination, exit 0, nothing outside, the
+link's target untouched, measured for a link to a directory, to a file and to
+nothing at all. tarx refused that member until the diagnostic catalogue
+pointed an input at the refusal, so it was a false reject on an ordinary
+archive, and tarx unlinks and replaces it now. Unlinking is not following:
+the link goes, its target is untouched, and both calls are relative to the
+parent fd. A symlink that reappears between them loses, because the second
+`mkdirat` fails with `EEXIST` and the deferred metadata pass opens the
+component with `O_NOFOLLOW` and refuses it. What distinguishes the four cases
+is whether the archive names the link: at a parent or an intermediate
+component it does not, so replacing it would be tarx deciding to, and that
+stays refused.
+
+tarx refuses the other three. Three checks hold GNU tar's answer, so if it
+gains the protection they go red and this paragraph is what needs correcting;
 two more hold tarx's refusal at an intermediate component, which is a
 different code path from the parent (what walks through the link is the
 `mkdir` of `a/b`, not the `open` of the file). Both of those were watched red

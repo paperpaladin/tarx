@@ -2006,23 +2006,42 @@ static void do_read(int extract)
 		}
 
 		switch (type) {
-		case T_DIR:
-			if (mkdirat(pfd, base, 0700) < 0 && errno != EEXIST) {
+		case T_DIR: {
+			struct stat st;
+			int mrc = mkdirat(pfd, base, 0700);
+			/* A symlink already sitting at the member's OWN name
+			 * is unlinked and replaced by the directory, which is
+			 * what GNU tar 1.35 does, measured on a link to a
+			 * directory, to a file and to nothing: the member's
+			 * children then land inside the destination and the
+			 * link's target is left alone.  This was a refusal,
+			 * and it was a false reject: an archive the oracle
+			 * extracts safely.  Unlinking is not following -- the
+			 * link goes and its target is untouched -- and both
+			 * calls are relative to the parent fd, so nothing is
+			 * resolved by path.  A symlink that reappears in the
+			 * window between them loses the race rather than
+			 * winning it: the second mkdirat fails with EEXIST and
+			 * the deferred metadata pass opens the component with
+			 * O_NOFOLLOW and refuses it.
+			 *
+			 * A symlink at an intermediate component is a
+			 * different question and still refused: there the
+			 * archive does not name the link, so replacing it
+			 * would be tarx deciding to, and GNU tar follows it
+			 * and writes outside the destination. */
+			if (mrc < 0 && errno == EEXIST &&
+			    fstatat(pfd, base, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+			    S_ISLNK(st.st_mode) && unlinkat(pfd, base, 0) == 0)
+				mrc = mkdirat(pfd, base, 0700);
+			if (mrc < 0 && errno != EEXIST) {
 				warn_("mkdir %s: %s", clean, strerror(errno));
 				failures++;
 				break;
 			}
-			{
-				struct stat st;
-				if (fstatat(pfd, base, &st,
-					    AT_SYMLINK_NOFOLLOW) == 0 &&
-				    S_ISLNK(st.st_mode)) {
-					refuse(name, "existing path is a symlink");
-					break;
-				}
-			}
 			defer_dir(clean, safe_mode(mode), (time_t)mtime);
 			break;
+		}
 		case T_REG:
 		case T_CONT:
 			if (sp.have) {
