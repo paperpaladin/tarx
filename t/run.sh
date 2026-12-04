@@ -2175,6 +2175,63 @@ else
 fi
 rm -rf "$TMP/predir" "$TMP/predir.tar" "$TMP/predir.err"
 
+# The other refusal section 10 found nothing reaching: a member whose parent
+# component is a plain FILE rather than a symlink or a directory.  The walk
+# opens each parent with O_DIRECTORY|O_NOFOLLOW, which fails with ENOTDIR for
+# both, and the two get different messages because a symlink is an attack and
+# a file is just an archive that cannot be unpacked over this tree.  An
+# archive holding "a" as a regular file and then "a/f" produces it with no
+# help from the destination at all.
+#
+# GNU tar refuses it as well ("a/f: Cannot open: Not a directory", exit 2),
+# so both leave the destination holding "a" and nothing else.  The statuses
+# differ, 1 against 2, which is what tarx's contract says: a skipped member
+# is 1 and an unreadable archive is 2.
+python3 - "$TMP/notdir.tar" <<'NOTDIRPY'
+import sys
+
+
+def hdr(name, typ='0', size=0, mode=0o644):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % mode
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+open(sys.argv[1], 'wb').write(hdr('a', '0', 6) + b'hello\n' + b'\0' * 506
+                              + hdr('a/f', '0', 6) + b'world\n' + b'\0' * 506
+                              + b'\0' * 1024)
+NOTDIRPY
+# <program> -- extracts notdir.tar into a fresh directory
+notdir_facts() {
+	rm -rf "$TMP/notdir"; mkdir -p "$TMP/notdir"
+	"$1" -xf "$TMP/notdir.tar" -C "$TMP/notdir" 2>"$TMP/notdir.err"
+	printf 'rc=%s tree=%s a=%s err=%s' "$?" \
+		"$(find "$TMP/notdir" -mindepth 1 | sed "s|$TMP/notdir/||" | sort | tr '\n' ',')" \
+		"$(cat "$TMP/notdir/a" 2>/dev/null)" \
+		"$(tr '\n' ';' <"$TMP/notdir.err")"
+}
+ndx=$(notdir_facts "$TARX")
+eq "a member whose parent component is a plain file is refused" "$ndx" \
+	"rc=1 tree=a, a=hello err=tarx: REFUSING unsafe member a/f: parent component is not a directory;"
+ndg=$(notdir_facts "$GNUTAR")
+case $ndg in
+"rc=2 tree=a, a=hello err="*"Not a directory"*)
+	ok "GNU tar refuses that member too and leaves the same tree (oracle sanity)";;
+*)
+	no "GNU tar refuses that member too and leaves the same tree (oracle sanity) ($ndg)";;
+esac
+rm -rf "$TMP/notdir" "$TMP/notdir.tar" "$TMP/notdir.err"
+
 # ---- and the other direction: names that look hostile and are not ----
 # Fifteen archives above prove tarx REFUSES. Nothing proved it accepts, so
 # the refusal had no outside authority in the direction that matters when a
@@ -3359,6 +3416,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	sed -n 's/^ok   //p' "$TMP/stub.out" | sort >"$TMP/stub.passed"
 	sort >"$TMP/oracle.free" <<'ORACLEFREE'
 a component swapped mid-extraction cannot redirect the deferred chmod
+a member whose parent component is a plain file is refused
 archive ends with two 512-byte zero blocks
 every mutating syscall of an extraction names one component under a directory fd
 fifteen hostile archives, no more and no fewer
@@ -3527,6 +3585,7 @@ GNU tar skips the bad header and lists the members behind it (oracle sanity)
 GNU tar's own listing of that table holds the escapes (oracle sanity)
 GNU tar follows a pre-existing symlink at an intermediate component too (oracle sanity)
 GNU tar refuses to follow a symlink the archive itself planted (oracle sanity)
+GNU tar refuses that member too and leaves the same tree (oracle sanity)
 GNU tar writes a non-empty --format=ustar archive of the splittable tree
 GNU tar writes that member outside the destination (oracle sanity)
 GNU tar replaces a symlink at a directory member's own name and stays inside the destination (oracle sanity)
@@ -3788,6 +3847,7 @@ link target escapes destination
 malformed pax extended header record
 malformed pax mtime record: %s
 parent component is a symlink
+parent component is not a directory
 pax %.*s record out of range: %s
 pick exactly one of -c, -t, -x
 truncated header (%zu bytes)
@@ -3824,7 +3884,6 @@ link %s -> %s: %s
 mkdir %s: %s
 mkfifo %s: %s
 out of memory
-parent component is not a directory
 read: %s
 sparse extent at %llu overflows
 sparse map of more than %u extents
@@ -3862,7 +3921,7 @@ done
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=306
+want=308
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # The syscall-level check needs strace, which is an instrument rather than an
 # oracle, so a machine without it loses that one check and says so.
