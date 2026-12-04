@@ -2095,14 +2095,31 @@ static void do_read(int extract)
 				set_times_at(pfd, base, (time_t)mtime);
 			}
 			break;
-		default:
+		case T_CHR:
+		case T_BLK:
 			/* shortcut: device nodes are listed but not created --
 			 * mknod needs root and an unprivileged extractor that
-			 * silently skips is friendlier than one that fails.
-			 * Ceiling: no /dev restores.  Upgrade: attempt mknod
-			 * and only warn on EPERM. */
+			 * skips is friendlier than one that fails.  Ceiling:
+			 * no /dev restores.  Upgrade: attempt mknod and only
+			 * warn on EPERM.  The skip counts as a failure, which
+			 * it did not: the contract says a skipped member is
+			 * exit 1, and this arm left a member out of the tree
+			 * and exited 0. */
 			warn_("%s: typeflag '%c' not extracted", name, type);
+			failures++;
 			skip_data(size);
+			break;
+		default:
+			/* An unrecognised typeflag is a regular file.  That is
+			 * what GNU tar does ("Unknown file type 'Z', extracted
+			 * as normal file", exit 0) and what POSIX says an
+			 * implementation should do with a typeflag it does not
+			 * know.  tarx skipped the member and exited 0, so the
+			 * data went missing with nothing to say so. */
+			warn_("%s: typeflag '%c' read as a regular file",
+			      name, type);
+			extract_data(pfd, base, clean, size, safe_mode(mode),
+				     (time_t)mtime);
 			break;
 		}
 		close(pfd);

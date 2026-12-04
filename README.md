@@ -146,13 +146,13 @@ filesystem nowhere near large enough. The extracted copy is 9 GiB of literal
 zeros, because tarx has no hole detection on the write side, so it needs the
 space for real. A fresh clone run on a 7.7 GiB `/tmp` reported three
 failures where the paragraph above promised a skip. The guard reads the free
-space from `stat -f` now, and the same clone runs 302 checks and prints which
+space from `stat -f` now, and the same clone runs 305 checks and prints which
 six it left out and why.
 
 ### What a fresh clone gets
 
 All of it. `git clone` into an empty directory with no sibling repositories,
-`make && make test`: 308 passed, 0 failed, in 85 seconds. The corpus is not
+`make && make test`: 311 passed, 0 failed, in 85 seconds. The corpus is not
 on this machine, it is built by the suite: `build_tree` makes the 40-member
 fixture, `mkevil.py` writes the fifteen hostile archives, and the sparse,
 malformed and numeric-field archives come from `python3` heredocs in
@@ -559,7 +559,7 @@ oracle and does go red. Adding a name to that list is a claim that the check
 does not read the oracle, so it is worth reading the check first.
 
 The set equality is also what makes the stub run prove it was a run. A stub
-run that died on line one passes none of the 85 and is named for it, rather
+run that died on line one passes none of the 86 and is named for it, rather
 than clearing a floor on how many failures it reported.
 
 The rest of the child's verdict is a gate, not a check. It exits 3 on the
@@ -575,7 +575,7 @@ them for `eq()` and 21 for `same()` when it held 75, and the gate prints them. T
 replaced was "the child reported at least 50 failures" against a measured
 162, which is a count where the question is which checks went red. A fifth
 edit, `ok()` not incrementing `pass`, needs no gate: the count check at the
-end already reports 0 against 308.
+end already reports 0 against 311.
 
 The vacuity half of the gate has its own message, because it has a second
 cause that has nothing to do with the reporting path: a `tarx` binary
@@ -614,7 +614,7 @@ what makes the full run take a third of its eighty-five.
 
 The paragraph above used to stop there, having predicted what a mute `tarx`
 does to this suite without running it. Running it: 70 of the 198 checks passed
-against a `tarx` replaced by `exit 0`, and 96 of the 308 do now. That is what the subject standing in
+against a `tarx` replaced by `exit 0`, and 97 of the 311 do now. That is what the subject standing in
 for its own oracle would look like if any of it were in here, so each was
 read. None is a comparison of tarx with tarx. Every one is an absence, an
 exit status, or a claim about GNU tar and the fixtures that does not involve
@@ -730,7 +730,17 @@ messages are the only thing separating an attack from an archive that cannot
 be unpacked over this tree. An archive holding `a` as a regular file and then
 `a/f` reaches it with no help from the destination, and GNU tar refuses that
 member too (`a/f: Cannot open: Not a directory`, exit 2), leaving the same
-tree. 25 of the 59 are reached as this is written.
+tree. 25 of the 59 were reached at that point.
+
+The third finding was losing data rather than refusing too much. The default
+arm of the extraction switch covered two unrelated things, a device node that
+tarx deliberately does not create and a typeflag nothing has a case for, and
+warned and skipped for both with an exit status of 0. GNU tar reads an
+unrecognised typeflag as a regular file, so a `Z` member that GNU tar
+extracts went missing here under a status that said the extraction was
+complete. Both halves now have a check against GNU tar's answer, the trees
+diffed for the unknown flag and the statuses read for the device node, and
+85 sites, 60 distinct messages, 27 reached.
 
 The catalogue is read out of `tarx.c` on every run rather than kept in a list
 beside it: the format string of every `die()` and `warn_()`, every literal
@@ -1068,7 +1078,7 @@ bytes exhaustively, and found nothing. That is a result and it is also why it
 is not in the suite: a negative sweep costs seven seconds every run for ever.
 
 `make test-asan` sets
-`TARX_SKIP_BIG=1`, so it runs 302 of the 308 under
+`TARX_SKIP_BIG=1`, so it runs 305 of the 311 under
 `-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
@@ -1237,15 +1247,15 @@ ok   1000 mutated archives: no crash, and GNU tar's verdict on every one
 ok   numeric field forms: tarx reaches GNU tar's verdict, listing and extraction on every one
 ok   the silent-oracle run passed exactly the checks that do not read the oracle
 ok   with no GNU tar at all the suite refuses instead of reporting on nothing
-ok   the suite ran all 308 of the checks it has
+ok   the suite ran all 311 of the checks it has
 
-308 passed, 0 failed
+311 passed, 0 failed
 ```
 
-(Elided with `...` for length. The full run prints 308 `ok` lines and takes
+(Elided with `...` for length. The full run prints 311 `ok` lines and takes
 about 85 seconds, a third of it the 9 GiB member and most of the rest the
-three mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 302 tests, and `make
-test-asan` runs those 302
+three mutation sweeps. `TARX_SKIP_BIG=1 t/run.sh` drops to 305 tests, and `make
+test-asan` runs those 305
 under `-fsanitize=address,undefined`.)
 
 ## Status
@@ -1296,7 +1306,13 @@ What does not work, honestly:
   extracting user. uid/gid/uname/gname *are* stored and shown by `-tv`.
 * No device nodes created on extract. They are listed, with the
   `major,minor` pair GNU tar shows in place of a size, and then skipped:
-  `mknod` needs root.
+  `mknod` needs root. The skip now counts: exit 1, as the contract says a
+  skipped member does, where the arm that does it exited 0 and said the
+  extraction was complete. GNU tar tries the `mknod` and exits 2.
+* A typeflag nothing has a case for is read as a regular file, which is what
+  GNU tar does and what POSIX says to do with a typeflag an implementation
+  does not know. It was skipped with a warning and an exit status of 0, so
+  the member went missing and nothing said so.
 * A pax extended header whose RECORD FRAMING is malformed is reported and
   the archive exits nonzero, where tarx used to read nine such shapes
   silently: no length, a length out of range, no blank after the length, no

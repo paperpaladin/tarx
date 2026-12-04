@@ -112,7 +112,9 @@ Ranked, strongest first.
 * xattrs, ACLs, SELinux labels, capabilities.
 * Restoring ownership. We never `chown`, so an unprivileged extract gives you
   your own uid instead of failing. uid/gid/uname/gname are stored and listed.
-* Creating device nodes (`mknod` needs root).
+* Creating device nodes (`mknod` needs root). They are listed and skipped,
+  and the skip exits 1, which it did not until the diagnostic catalogue
+  reached that arm.
 * Appending, updating, deleting, `--diff`, member selection, wildcards,
   `--exclude`, incremental archives, volume labels, multi-volume archives,
   `--blocking-factor`.  `--strip-components` was in this list and in the
@@ -415,6 +417,21 @@ Ranked, strongest first.
       second `mkdirat` fails with EEXIST and the deferred metadata pass
       opens the component with O_NOFOLLOW and refuses it, which is the
       mid-extraction swap check above.
+
+- [x] read an unrecognised typeflag as a regular file, and count the device
+      node skip as a skip
+      why: the diagnostic catalogue reached the default arm of the
+      extraction switch and found it covering two unrelated things with one
+      message and an exit status of 0. A `Z` member that GNU tar extracts as
+      a normal file was dropped here, which is data loss reported as
+      success, and POSIX says an unknown typeflag is a regular file.
+      done: the device node keeps its skip, a non-goal rather than a
+      defect, but counts as one so the status is 1. Three checks: the
+      unknown flag's tree diffed against GNU tar's extraction of the same
+      archive, tarx's status and message for the device node, and GNU tar
+      failing the mknod, which assumes the suite is not run as root the way
+      the setuid check already does. Each member is followed by an ordinary
+      one so a reader that loses its place in the stream shows it.
 
 - [ ] `-p`/`--preserve-permissions` and umask-aware extraction, so the two
       permission policies are selectable and both match GNU exactly

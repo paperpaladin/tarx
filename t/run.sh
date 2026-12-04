@@ -2232,6 +2232,85 @@ case $ndg in
 esac
 rm -rf "$TMP/notdir" "$TMP/notdir.tar" "$TMP/notdir.err"
 
+# ===================================================================== #
+# 7c. the typeflags tarx does not have a case for                        #
+# ===================================================================== #
+# Section 10 again, and this one was losing data.  The default arm of the
+# extraction switch covered two unrelated things: a device node, which tarx
+# deliberately does not create, and a typeflag nobody has a case for.  It
+# warned and skipped for both and exited 0, so an archive member vanished and
+# the status said the extraction was complete.
+#
+# GNU tar reads an unrecognised typeflag as a regular file ("Unknown file
+# type 'Z', extracted as normal file", exit 0), which is also what POSIX says
+# to do with a typeflag an implementation does not know, so tarx does that
+# now and the two trees are diffed.  The device node is still skipped, which
+# is a non-goal and not a bug, but it counts as a skip: exit 1, as the
+# contract says.  GNU tar exits 2 trying to mknod it.
+#
+# Both halves of the device case assume the suite is not running as root, the
+# same assumption the setuid check above makes.
+python3 - "$TMP/odd" <<'ODDPY'
+import sys
+
+
+def hdr(name, typ='0', size=0, mode=0o644, dev=None):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % mode
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    if dev:
+        h[329:337] = b'%07o\0' % dev[0]
+        h[337:345] = b'%07o\0' % dev[1]
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+tail = hdr('after', '0', 3) + b'ok\n' + b'\0' * 509 + b'\0' * 1024
+# A member nobody has a case for, and a character device, each followed by an
+# ordinary member so a reader that loses its place in the stream shows it.
+open(sys.argv[1] + '-unk.tar', 'wb').write(
+    hdr('u', 'Z', 6) + b'hello\n' + b'\0' * 506 + tail)
+open(sys.argv[1] + '-dev.tar', 'wb').write(
+    hdr('d', '3', 0, 0o644, (1, 3)) + tail)
+ODDPY
+# <program> <archive> <dest> -- status, tree and the odd member's bytes
+odd_facts() {
+	rm -rf "$3"; mkdir -p "$3"
+	"$1" -xf "$2" -C "$3" 2>"$TMP/odd.err"
+	printf 'rc=%s tree=%s err=%s' "$?" \
+		"$(find "$3" -mindepth 1 | sed "s|$3/||" | sort | tr '\n' ',')" \
+		"$(tr '\n' ';' <"$TMP/odd.err")"
+}
+oux=$(odd_facts "$TARX" "$TMP/odd-unk.tar" "$TMP/odd-x")
+oug=$(odd_facts "$GNUTAR" "$TMP/odd-unk.tar" "$TMP/odd-g")
+if [ "$oux" = "rc=0 tree=after,u, err=tarx: u: typeflag 'Z' read as a regular file;" ] &&
+   [ "$oug" = "rc=0 tree=after,u, err=tar: u: Unknown file type 'Z', extracted as normal file;" ]
+then
+	samedir "an unrecognised typeflag is extracted as a regular file, as GNU tar does" \
+		"$TMP/odd-g" "$TMP/odd-x"
+else
+	no "an unrecognised typeflag is extracted as a regular file, as GNU tar does (tarx: $oux; tar: $oug)"
+fi
+odx=$(odd_facts "$TARX" "$TMP/odd-dev.tar" "$TMP/odd-x")
+eq "a device member is skipped with a nonzero status, not silently" "$odx" \
+	"rc=1 tree=after, err=tarx: d: typeflag '3' not extracted;"
+odg=$(odd_facts "$GNUTAR" "$TMP/odd-dev.tar" "$TMP/odd-g")
+case $odg in
+"rc=2 tree=after, err="*mknod*)
+	ok "GNU tar cannot create that device node either and leaves the same tree (oracle sanity)";;
+*)
+	no "GNU tar cannot create that device node either and leaves the same tree (oracle sanity) ($odg)";;
+esac
+rm -rf "$TMP/odd-x" "$TMP/odd-g" "$TMP/odd-unk.tar" "$TMP/odd-dev.tar" "$TMP/odd.err"
+
 # ---- and the other direction: names that look hostile and are not ----
 # Fifteen archives above prove tarx REFUSES. Nothing proved it accepts, so
 # the refusal had no outside authority in the direction that matters when a
@@ -3407,7 +3486,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	# THIS run's own passed list, which is a required list read off the
 	# subject's own output: a check resting on GNU tar whose name does not
 	# happen to mention it was exempt, and nothing in here could say how
-	# many of those there were.  Writing all 85 of them down answers it:
+	# many of those there were.  Writing all 86 of them down answers it:
 	# none, measured, every one of them an absence, an exit status, a fact
 	# about the fixture, or a tarx-to-tarx round trip.  A name added here
 	# is a claim that the check does not read the oracle, so read it before
@@ -3417,6 +3496,7 @@ if [ "${TARX_SELFTEST:-0}" != 1 ]; then
 	sort >"$TMP/oracle.free" <<'ORACLEFREE'
 a component swapped mid-extraction cannot redirect the deferred chmod
 a member whose parent component is a plain file is refused
+a device member is skipped with a nonzero status, not silently
 archive ends with two 512-byte zero blocks
 every mutating syscall of an extraction names one component under a directory fd
 fifteen hostile archives, no more and no fewer
@@ -3586,6 +3666,7 @@ GNU tar's own listing of that table holds the escapes (oracle sanity)
 GNU tar follows a pre-existing symlink at an intermediate component too (oracle sanity)
 GNU tar refuses to follow a symlink the archive itself planted (oracle sanity)
 GNU tar refuses that member too and leaves the same tree (oracle sanity)
+GNU tar cannot create that device node either and leaves the same tree (oracle sanity)
 GNU tar writes a non-empty --format=ustar archive of the splittable tree
 GNU tar writes that member outside the destination (oracle sanity)
 GNU tar replaces a symlink at a directory member's own name and stays inside the destination (oracle sanity)
@@ -3829,6 +3910,8 @@ DIAGPY
 LC_ALL=C sort >"$TMP/diag.want-reached" <<'DIAGREACHED'
 %s: invalid sparse archive member
 %s: sparse map claims more data than the member stores
+%s: typeflag '%c' not extracted
+%s: typeflag '%c' read as a regular file
 --strip-components wants a number, not '%s'
 absolute link target
 absolute path
@@ -3865,7 +3948,6 @@ LC_ALL=C sort >"$TMP/diag.want-unreached" <<'DIAGUNREACHED'
 %s: hard link target %s has fewer than %ld components
 %s: link target grew while reading, skipped
 %s: seek to %llu: %s
-%s: typeflag '%c' not extracted
 %s: unsupported file type, skipped
 GNU.sparse.numbytes without an offset
 bad GNU sparse 1.0 map
@@ -3921,7 +4003,7 @@ done
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=308
+want=311
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # The syscall-level check needs strace, which is an instrument rather than an
 # oracle, so a machine without it loses that one check and says so.
