@@ -858,6 +858,29 @@ The checks run on the *final* name, after pax and GNU overrides are applied:
 the easiest way to get this wrong is to validate `header.name` and then let a
 pax `path=../escape` record replace it.
 
+### The defect reproduced inside tarx
+
+Every check above can tell a destination nobody is touching from one that is
+being attacked. None of them can tell an `openat` walk that CANNOT be
+redirected from one that merely has not been, because both answer the same way
+on every archive this suite holds. So `make nofollow` compiles the descent in
+`open_parent` without `O_NOFOLLOW`, which is GNU tar's own defect put inside
+tarx, and requires the escape to happen: with `dest/a -> ../outside` on disk
+and an archive holding `a/b/escape`, the planted build creates `outside/b/`
+and writes the payload there, exit 0 and no diagnostic. The unplanted binary
+has to refuse the same archive with nothing outside, which is the other half
+and not decoration: "the file is not outside" is also what a tarx that does
+nothing produces.
+
+It is a prerequisite of `make test` for the reason `make overread` is one,
+and it costs about a second. Defining the flag to `O_NOFOLLOW` so the plant
+does nothing makes the gate print both halves and fail, which is the only
+thing that distinguishes it from a decoration. With the planted build
+installed as the suite's `tarx`, 8 checks go red: the four pre-existing
+symlink ones, two of the `via_symlink` refusal's three, and the diagnostic
+catalogue twice over, since `parent component is a symlink` is then reached
+by nothing.
+
 ### Extraction is rooted at a directory fd
 
 Every check above is about the destination as it was before tarx started. A
@@ -1271,7 +1294,8 @@ members in all four encodings (old `S` plus pax 0.0, 0.1 and 1.0); the
 two-zero-block terminator; `-f -` for pipes; `--strip-components=N` on
 extract; the full traversal-refusal set above. Clean under
 `-Wall -Wextra`, ASan, UBSan and Valgrind, with `make overread` proving the
-sanitiser can still see a read one byte past a member's data.
+sanitiser can still see a read one byte past a member's data and `make
+nofollow` proving the descent's `O_NOFOLLOW` is what stops the escape.
 
 What does not work, honestly:
 

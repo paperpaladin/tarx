@@ -11,8 +11,52 @@ all: tarx
 tarx: tarx.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ $< $(LDFLAGS)
 
-test: tarx overread
+test: tarx overread nofollow
 	@t/run.sh
+
+# The suite can tell a destination nobody is touching from one that is being
+# attacked, and it cannot tell an openat walk that CANNOT be redirected from
+# one that merely has not been: both answer the same way on every archive it
+# holds.  So this target compiles the descent in open_parent without
+# O_NOFOLLOW, which reproduces GNU tar's own defect inside tarx, and requires
+# the escape to actually happen -- a symlink already sitting in the
+# destination is followed and the member lands outside it, exit 0 and no
+# diagnostic.  The unplanted binary then has to refuse the same archive with
+# nothing written outside.  Both halves, because "the file is not outside" is
+# also what a tarx that does nothing produces.
+#
+# A prerequisite of `test` rather than a target of its own, for the reason
+# `overread` is one: a gate nobody runs rots.  It costs about a second.  With
+# the plant installed as the suite's tarx, 8 of its checks go red, six of
+# them the symlink cases and two the diagnostic catalogue, which no longer
+# reaches "parent component is a symlink".
+nofollow: tarx
+	@$(CC) $(CFLAGS) $(CPPFLAGS) -DTARX_PLANT_FOLLOW \
+		-o t/tarx-follow tarx.c $(LDFLAGS)
+	@d=$$(mktemp -d "$${TMPDIR:-/tmp}/tarx-nofollow.XXXXXX"); \
+	mkdir -p "$$d/src/a/b"; printf 'payload\n' >"$$d/src/a/b/escape"; \
+	./tarx -cf "$$d/a.tar" -C "$$d/src" a/b/escape; \
+	plant=; real=; \
+	for which in follow real; do \
+		mkdir -p "$$d/$$which/dest" "$$d/$$which/outside"; \
+		ln -s ../outside "$$d/$$which/dest/a"; \
+		if [ $$which = follow ]; then x=./t/tarx-follow; \
+		else x=./tarx; fi; \
+		$$x -xf "$$d/a.tar" -C "$$d/$$which/dest" \
+			>/dev/null 2>"$$d/$$which/err"; \
+		rc=$$?; \
+		got="rc=$$rc outside=$$(find "$$d/$$which/outside" -type f \
+			| wc -l) err=$$(cat "$$d/$$which/err")"; \
+		if [ $$which = follow ]; then plant=$$got; else real=$$got; fi; \
+	done; \
+	rm -rf -- "$$d" t/tarx-follow; \
+	if [ "$$plant" = "rc=0 outside=1 err=" ] && [ "$$real" = \
+	   "rc=1 outside=0 err=tarx: REFUSING unsafe member a/b/escape: parent component is a symlink" ]; then \
+		echo "ok   nofollow: the descent without O_NOFOLLOW writes outside the destination, and refuses with it"; \
+	else \
+		echo "FAIL nofollow: planted [$$plant], real [$$real]"; \
+		exit 1; \
+	fi
 
 # The sanitiser can only see a read past the end of the data if the data is
 # the end of its allocation.  Every data path here now copies through a
@@ -60,7 +104,7 @@ test-asan: clean
 	@TARX_SKIP_BIG=1 t/run.sh
 
 clean:
-	rm -f tarx t/tarx-overread
+	rm -f tarx t/tarx-overread t/tarx-follow
 	rm -rf t/tmp
 
-.PHONY: all test test-asan overread clean
+.PHONY: all test test-asan overread nofollow clean

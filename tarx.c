@@ -863,6 +863,17 @@ static int is_symlink_at(int dfd, const char *comp)
  * *base set to a copy of the last component, or -1 having refused.  `member`
  * is the name to put in that refusal, which is the name as the archive gave
  * it rather than the stripped one. */
+/* `make nofollow` compiles the descent below without O_NOFOLLOW and requires
+ * the escape to happen, which is the only way to tell an openat walk that
+ * cannot be redirected from one that merely has not been.  It reproduces GNU
+ * tar's own defect inside tarx: follow a symlink that was already in the
+ * destination and the member lands outside it. */
+#ifdef TARX_PLANT_FOLLOW
+#define DESCEND_NOFOLLOW 0
+#else
+#define DESCEND_NOFOLLOW O_NOFOLLOW
+#endif
+
 static int open_parent(const char *rel, const char *member, char **base,
 		       int create)
 {
@@ -884,7 +895,7 @@ static int open_parent(const char *rel, const char *member, char **base,
 		 * lookalike names in the harness holds both. */
 		if (*p && !(p[0] == '.' && p[1] == '\0')) {
 			int nfd = openat(dfd, p, O_RDONLY | O_DIRECTORY |
-					 O_NOFOLLOW | O_CLOEXEC);
+					 DESCEND_NOFOLLOW | O_CLOEXEC);
 			walked++;
 			if (nfd < 0 && errno == ENOENT && create) {
 				if (mkdirat(dfd, p, 0755) < 0 &&
@@ -897,7 +908,7 @@ static int open_parent(const char *rel, const char *member, char **base,
 					return -1;
 				}
 				nfd = openat(dfd, p, O_RDONLY | O_DIRECTORY |
-					     O_NOFOLLOW | O_CLOEXEC);
+					     DESCEND_NOFOLLOW | O_CLOEXEC);
 				walked++;
 			}
 			if (nfd < 0) {

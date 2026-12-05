@@ -2,3 +2,4 @@ tarx
 *.o
 t/tmp*
 t/tarx-overread
+t/tarx-follow

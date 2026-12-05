@@ -433,6 +433,22 @@ Ranked, strongest first.
       the setuid check already does. Each member is followed by an ordinary
       one so a reader that loses its place in the stream shows it.
 
+- [x] a build with O_NOFOLLOW dropped from the descent, and a gate that
+      requires the escape to happen
+      why: the resolver landed with two checks, and neither can tell an
+      openat walk that cannot be redirected from one that merely has not
+      been: every archive in the suite gets the same answer either way. The
+      refusals are held by a destination nobody is touching.
+      done: `make nofollow`, a prerequisite of `make test` like
+      `make overread`, compiles the descent without O_NOFOLLOW and requires
+      the planted build to write the member outside the destination with
+      exit 0 and no diagnostic, and the real one to refuse the same archive
+      with nothing outside. Both halves, since "nothing outside" is also
+      what a tarx that does nothing produces. Defining the flag back to
+      O_NOFOLLOW so the plant does nothing makes the gate fail, which is the
+      measurement that it is not a decoration. 8 of the suite's checks go
+      red with the planted build installed as its tarx.
+
 - [ ] `-p`/`--preserve-permissions` and umask-aware extraction, so the two
       permission policies are selectable and both match GNU exactly
       why: tarx currently sits between GNU's two modes (no umask like `-xp`,
