@@ -3422,6 +3422,77 @@ assert "the sanitiser build asks UBSan to halt rather than carry on" \
 rm -f "$TMP/ubprobe.c" "$TMP/ubprobe-recover" "$TMP/ubprobe-halt"
 
 # ===================================================================== #
+# 8e2. an archive that stops in the middle of something                  #
+# ===================================================================== #
+# Two more of section 10's unreached messages, both about an archive that
+# ends early.  The malformed table above truncates at a header and between
+# members, which is why "truncated header" and "archive ended in a partial
+# block" were reached; it has nothing that stops inside a member's DATA or
+# inside a pax header's payload block, and those are separate paths with
+# separate messages.
+#
+# GNU tar refuses both ("Unexpected EOF in archive", exit 2) and so does
+# tarx, and the verdicts are compared rather than assumed.  What differs is
+# what is left behind: GNU tar writes the 512 bytes that did arrive and tarx
+# writes nothing, because it reads a whole chunk before writing any of it.
+# Both are defensible on an archive that is corrupt and both exit 2, so the
+# residue is written down here as a divergence rather than fixed, and if
+# either side changes the check says so.
+python3 - "$TMP/early" <<'EARLYPY'
+import sys
+
+
+def hdr(name, typ='0', size=0, mode=0o644):
+    h = bytearray(512)
+    h[0:len(name)] = name.encode()
+    h[100:108] = b'%07o\0' % mode
+    h[108:116] = b'%07o\0' % 0
+    h[116:124] = b'%07o\0' % 0
+    h[124:136] = b'%011o\0' % size
+    h[136:148] = b'%011o\0' % 1700000000
+    h[148:156] = b' ' * 8
+    h[156] = ord(typ)
+    h[257:263] = b'ustar\0'
+    h[263:265] = b'00'
+    h[148:156] = b'%06o\0 ' % sum(h)
+    return bytes(h)
+
+
+# A member declaring 1024 bytes with 512 of them in the file, and a pax
+# header whose payload block never arrives at all.
+open(sys.argv[1] + '-data.tar', 'wb').write(hdr('big', '0', 1024) + b'A' * 512)
+recs = b'20 path=renamed-xx\n'
+open(sys.argv[1] + '-pax.tar', 'wb').write(hdr('PaxHeaders/x', 'x', len(recs)))
+EARLYPY
+# <program> <archive> -- status, what is left on disk and what was said
+early_facts() {
+	rm -rf "$TMP/early-d"; mkdir -p "$TMP/early-d"
+	"$1" -xf "$2" -C "$TMP/early-d" >/dev/null 2>"$TMP/early.err"
+	printf 'rc=%s big=%s err=%s' "$?" \
+		"$(stat -c %s "$TMP/early-d/big" 2>/dev/null)" \
+		"$(tr '\n' ';' <"$TMP/early.err")"
+}
+edx=$(early_facts "$TARX" "$TMP/early-data.tar")
+edg=$(early_facts "$GNUTAR" "$TMP/early-data.tar")
+case $edg in
+"rc=2 big=512 err="*"Unexpected EOF"*)
+	eq "a member whose data stops early: refused, and the member is named" \
+		"$edx" "rc=2 big=0 err=tarx: unexpected end of archive in big;";;
+*)
+	no "a member whose data stops early: refused, and the member is named (the oracle did something else: $edg)";;
+esac
+epx=$(early_facts "$TARX" "$TMP/early-pax.tar")
+epg=$(early_facts "$GNUTAR" "$TMP/early-pax.tar")
+case $epg in
+"rc=2 big= err="*"Unexpected EOF"*)
+	eq "a pax payload block that never arrives: refused" \
+		"$epx" "rc=2 big= err=tarx: unexpected end of archive in header payload;";;
+*)
+	no "a pax payload block that never arrives: refused (the oracle did something else: $epg)";;
+esac
+rm -rf "$TMP/early-d" "$TMP/early-data.tar" "$TMP/early-pax.tar" "$TMP/early.err"
+
+# ===================================================================== #
 # 8f. the three usage errors                                             #
 # ===================================================================== #
 # Section 10 found these: three messages any invocation could have reached,
@@ -3934,6 +4005,8 @@ parent component is not a directory
 pax %.*s record out of range: %s
 pick exactly one of -c, -t, -x
 truncated header (%zu bytes)
+unexpected end of archive in %s
+unexpected end of archive in header payload
 unlink %s: %s
 DIAGREACHED
 # Each line here is a claim that no input in this suite reaches that
@@ -3972,9 +4045,7 @@ sparse map of more than %u extents
 symlink %s: %s
 truncated GNU sparse 1.0 map
 unexpected end of archive
-unexpected end of archive in %s
 unexpected end of archive in a sparse map
-unexpected end of archive in header payload
 write: %s
 DIAGUNREACHED
 LC_ALL=C sort >"$TMP/diag.want-generic" <<'DIAGGENERIC'
@@ -4003,7 +4074,7 @@ done
 # A run that is already red can fail this as well.  The `oracle` helper and
 # the "archive was never built" branch report and skip, which changes the
 # total, and that is the right way round: a short run is a red run.
-want=311
+want=313
 [ "$BIG_RAN" = 1 ] || want=$((want - 6))
 # The syscall-level check needs strace, which is an instrument rather than an
 # oracle, so a machine without it loses that one check and says so.
