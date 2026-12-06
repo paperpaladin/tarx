@@ -416,12 +416,14 @@ static int dir_depth(const char *p)
  * target relative to the link's own directory and refuse if it ever climbs
  * above the extraction root.
  *
- * shortcut: this is a purely lexical analysis, backed up by an lstat on every
- * parent component at write time.  Ceiling: TOCTOU -- a process racing us
- * inside the destination could swap a directory for a symlink between our
- * lstat and our open.  Upgrade path: hold an O_PATH fd on the destination and
- * do every create with openat/mkdirat/symlinkat relative to it, which makes
- * escape structurally impossible instead of merely checked. */
+ * This is a lexical analysis and it is no longer the thing that stops the
+ * escape.  It used to carry a shortcut: comment whose ceiling was the TOCTOU
+ * window in the per-component lstat it was backed by, and whose upgrade path
+ * was an fd-rooted walk with openat; that walk landed, with a reproducer in
+ * t/run.sh rather than an argument, so the ceiling went with it.  What is
+ * left is a different question from safety: which archives GNU tar refuses.
+ * The suite compares the answer against tar's in both directions, so this
+ * function being stricter than tar is a failure here and not a hardening. */
 static const char *link_escapes(const char *linkpath, const char *target)
 {
 	if (!*target)
