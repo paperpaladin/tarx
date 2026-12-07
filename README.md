@@ -178,7 +178,7 @@ later run to find.
 What the clone needs from outside is GNU tar, which it refuses to run
 without; `python3`, which it does not check for and would fail noisily on;
 and 10 GiB of free space under `t/`, which it checks and skips loudly. The
-same clone placed on the 7.7 GiB `/tmp` instead reports 292 passed, 0 failed
+same clone placed on the 7.7 GiB `/tmp` instead reports 307 passed, 0 failed
 and one `skip big-file (base-256) tests` line naming the shortfall.
 
 The pax `size=` record. `--format=posix` does not use the base-256 field at
@@ -646,13 +646,15 @@ checks is asserted against a literal in `t/run.sh`, because an assertion that
 stops running is not a failure, it is an absence, and a shorter all-green run
 reads the same as a complete one. And the number of hostile archives is
 asserted against 15, so a case dropping out of the table in `mkevil.py` turns
-red instead of making the loop go round fewer times. Both were watched, and
-re-watched at the current count rather than left at the one they were written
-against: deleting one `eq` reports 287 against 288, and removing `symdeep`
-from the table reports 14 archives and 285 checks against 288, since that
-case carries three of them, and both of the name lists in section 9 name it
-as well. (288 rather than 292 because the run that prints that line is a
-`TARX_SELFTEST=1` one, which skips section 9's own four checks.)
+red instead of making the loop go round fewer times. Both were watched:
+deleting one `eq` reported 287 against 288, and removing `symdeep` from the
+table reported 14 archives and 285 checks against 288, since that case
+carries three of them, and both of the name lists in section 9 name it as
+well. Those figures are from the run that made them, when the suite held 292
+and the `TARX_SELFTEST=1` run that prints the line held 288, four fewer
+because it skips section 9's own checks. The count has moved several times
+since, so they are in the past tense: a record of a measurement rather than a
+claim about today's number.
 
 That count had an arithmetic bug for as long as it existed. It subtracts the
 checks the recursion guard skips, and it subtracted two where three were
@@ -775,10 +777,11 @@ has to be written down as one, so adding a refusal nothing provokes turns the
 suite red; the reached list is matched exactly too, so deleting a message
 instead of reaching it turns it red as well. Without the second half the
 cheapest way to green is to delete the uncovered path. Watched red three
-ways: deleting `warn_("data after a zero block, stopping")` leaves the other
-290 checks green and this one red, a reason returned behind a condition no
-input can satisfy is named as newly unreached, and rewriting `mkdir %s: %s`
-as `%s; %s` is reported as a second format that cannot be told apart.
+ways: deleting `warn_("data after a zero block, stopping")` left the other
+290 checks of that run green and this one red, a reason returned behind a
+condition no input can satisfy is named as newly unreached, and rewriting
+`mkdir %s: %s` as `%s; %s` is reported as a second format that cannot be told
+apart.
 
 That last class is where the instrument stops. Ten of the 85 sites print
 `%s: %s`, a path and `strerror()`, which matches any line tarx writes with a
@@ -1115,7 +1118,7 @@ is not in the suite: a negative sweep costs seven seconds every run for ever.
 
 `make test-asan` sets
 `TARX_SKIP_BIG=1`, so it runs 307 of the 313 under
-`-fsanitize=address,undefined`. The six it drops are the 9 GiB cases.
+`-fsanitize=address,undefined`, measured green at that count. The six it drops are the 9 GiB cases.
 That is still the build that matters most, since every byte the parser
 touches is attacker-controlled. (This said "the whole suite", contradicted
 ninety lines below by the same README's own figure, which was also stale.) Valgrind is clean on
