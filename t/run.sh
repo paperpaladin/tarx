@@ -3875,7 +3875,10 @@ fi
 # reason handed to refuse(), and the reasons path_unsafe() and
 # link_escapes() return, which arrive at refuse() as a variable.  A
 # conversion specification becomes `.*`, so "mkdir %s: %s" matches the line
-# it would print and nothing else.
+# it would print and nothing else.  A call whose format is NOT a literal is
+# a hole in that -- the catalogue would be one message short and nothing
+# would say so -- so the extractor exits with a message instead of skipping
+# the site, which turns all three checks below red.
 #
 # It constrains the source in both directions, which is the point.  A
 # message this run does not provoke has to be written down below as one, so
@@ -3888,7 +3891,14 @@ fi
 # print "%s: %s" -- a path and strerror() -- which matches any line tarx
 # writes with a colon in it, including a REFUSING line, so it is listed on
 # its own and no claim is made about which of the ten ran.
-python3 - "$ROOT/tarx.c" "$DIAGLOG" "$TMP/diag" <<'DIAGPY'
+# The `if` matters.  `comm` against a file that is not there writes to
+# stderr and nothing to stdout, so an extractor that died left both sides of
+# every comparison below empty and all three checks passed having compared
+# nothing.  Found by the guard above firing for the first time: refuse() is
+# called with a variable reason, the extractor exited 1 saying so, and the
+# run stayed green except for one check in section 9 noticing that a mute
+# tarx now satisfied two claims about its own output.
+if python3 - "$ROOT/tarx.c" "$DIAGLOG" "$TMP/diag" <<'DIAGPY'
 import re, sys
 
 src = open(sys.argv[1]).read()
@@ -3935,6 +3945,19 @@ def args_of(s, lparen):
 cat, sites = {}, 0
 for m in re.finditer(r'\b(die|warn_|refuse)\s*\(', src):
     args = args_of(src, m.end() - 1)
+    if 'const char *' in args:
+        # The three definitions, which take a format rather than passing one.
+        continue
+    if m.group(1) != 'refuse' and '"' not in args.split(',')[0]:
+        # A die() or warn_() whose format is not a literal would be invisible
+        # here: the catalogue would be one message short and nothing would say
+        # so, which is the shape of defect this section exists to catch.  Both
+        # of refuse()'s arguments can be variables and the reasons are
+        # catalogued from their own `return` statements below, so the guard is
+        # not for it.
+        sys.exit('%s at line %d prints a format this catalogue cannot read: '
+                 '%s' % (m.group(1), src[:m.start()].count('\n') + 1,
+                         args.strip()[:60]))
     if m.group(1) == 'refuse':
         # Every literal in the call: two sites pick between two reasons with
         # a ternary and both are messages tarx can print.  The definition
@@ -3978,6 +4001,7 @@ for where, lines in out.items():
 print('%d sites, %d distinct messages, %d reached by this run'
       % (sites, len(cat), len(out['reached'])))
 DIAGPY
+then diag_read=1; else diag_read=0; fi
 LC_ALL=C sort >"$TMP/diag.want-reached" <<'DIAGREACHED'
 %s: invalid sparse archive member
 %s: sparse map claims more data than the member stores
@@ -4054,6 +4078,7 @@ DIAGGENERIC
 for dw in reached unreached generic; do
 	extra=$(LC_ALL=C comm -13 "$TMP/diag.want-$dw" "$TMP/diag.$dw" | tr '\n' ';')
 	gone=$(LC_ALL=C comm -23 "$TMP/diag.want-$dw" "$TMP/diag.$dw" | tr '\n' ';')
+	[ "$diag_read" = 1 ] || extra="the catalogue could not be read out of tarx.c"
 	case $dw in
 	reached)   n="the messages this run provokes are exactly the ones listed";;
 	unreached) n="the messages nothing here reaches are exactly the ones listed";;

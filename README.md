@@ -788,6 +788,21 @@ That last class is where the instrument stops. Ten of the 85 sites print
 colon in it, so it is listed on its own and nothing is claimed about which of
 the ten ran.
 
+Two holes in the instrument itself, one closed and one not. A `die()` or
+`warn_()` whose format is not a literal cannot be read out of the source at
+all, and the catalogue would simply be one message short with nothing to say
+so, so the extractor exits with the call's line number instead of skipping
+it. That guard fired the first time it ran, on `refuse(name, bad)`, whose
+reason is a variable by design and is catalogued from the `return` statements
+that produce it: the fix was to apply the guard to the two functions whose
+format really is always a literal. What the misfire exposed is the hole worth
+recording, because the run stayed green through it. `comm` against a file
+that does not exist writes to stderr and prints no lines, so an extractor
+that died left both sides of all three comparisons empty and all three
+passed, having compared nothing. The only check that noticed was section 9's,
+which saw a mute tarx satisfying two claims about its own output. The
+extractor's status is read now and the three checks go red without it.
+
 ## Security
 
 **An extractor must never write outside its destination, and `tarx` refuses,
