@@ -417,10 +417,15 @@ static int dir_depth(const char *p)
  * above the extraction root.
  *
  * This is a lexical analysis and it is no longer the thing that stops the
- * escape.  It used to carry a shortcut: comment whose ceiling was the TOCTOU
- * window in the per-component lstat it was backed by, and whose upgrade path
- * was an fd-rooted walk with openat; that walk landed, with a reproducer in
- * t/run.sh rather than an argument, so the ceiling went with it.  What is
+ * escape.  It used to carry one of the marked deliberate shortcuts, and the
+ * marker is spelled out nowhere in this paragraph on purpose: the
+ * collection counts those comments by grepping for the token, so a sentence
+ * mentioning it keeps the count where it was and the repository reads as
+ * having a shortcut it no longer has.  That one's ceiling was the TOCTOU
+ * window in the per-component lstat this function was backed by, and its
+ * upgrade path was an fd-rooted walk with openat; that walk landed, with a
+ * reproducer in t/run.sh rather than an argument, so the ceiling went with
+ * it.  What is
  * left is a different question from safety: which archives GNU tar refuses.
  * The suite compares the answer against tar's in both directions, so this
  * function being stricter than tar is a failure here and not a hardening. */
